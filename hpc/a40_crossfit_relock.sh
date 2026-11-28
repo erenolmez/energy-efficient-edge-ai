@@ -8,6 +8,7 @@
 # locks draw across folds so B=64/128 can be formed (50 pool images per class, 10 per fold); the
 # batch-set router is left out there. With "fold" as third argument, coherent batches are also drawn
 # within folds (all routers incl. batch-set, but only B <= 32) into <dir>/coherent<K>_fold/.
+# Ends with the per-class calibration report (calibration_pool5k/).
 # Run inside an allocation, e.g. srun -p cpu_sapphire -c 8 --mem=16G --time=01:00:00 bash hpc/a40_crossfit_relock.sh ...
 set -euo pipefail
 : "${SLURM_JOB_ID:?Run inside a Slurm allocation (srun)}"
@@ -45,4 +46,12 @@ export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
 "$HPC_PYTHON" -m hpc.a40_crossfit --phase report --stage-a "$STAGE_A" --crossfit "$OUT" \
     --old-policy "$OUT/policy_old3k2k/policy.json" --old-scores "$OLD_SCORES" \
     ${EXTRA_SCORES:+--extra-scores "$EXTRA_SCORES"} > /dev/null
+# Per-class calibration from classifier-validation statistics (hpc.a40_calibrate): per-image routers
+# only (main families; val-table ablations and the batch-set router left out), not in the fold variant.
+if [[ "$WITHIN" != fold ]]; then
+    CAL=(); for f in "${NEW[@]}"; do [[ "$(basename "$f")" == *val4k* || "$(basename "$f")" == set-* ]] || CAL+=("$f"); done
+    "$HPC_PYTHON" -m hpc.a40_calibrate --stage-a "$STAGE_A" --scores "${CAL[@]}" "${COH[@]}" \
+        --output "$OUT/calibration_pool5k" > /dev/null
+    echo "Calibration: $OUT/calibration_pool5k/calibration.md"
+fi
 echo "Report: $OUT/crossfit_report.md"
