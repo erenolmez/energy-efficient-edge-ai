@@ -12,8 +12,8 @@ Data roles (written by imagenet_collect.py under <collect>/<role>/):
                  *class* predictors of the lookup routers, whose tables still come from val router_train.
 
   split    (CPU)  Write split.json and the coarse (superclass) groups.
-  train    (GPU)  Fit routers listed by --plan (direct correctness, class/coarse predictor, pairwise
-                  MobileNetV3-Large-vs-ResNet101, linear probe on MobileNetV3-Small features).
+  train    (GPU)  Fit routers listed by --plan (direct correctness and class/coarse lookup over all eight
+                  classifiers, linear probe on MobileNetV3-Small features as a diagnostic ceiling).
   analyze  (CPU)  AUROC, score gaps, learning curves, selection methods A/B/C per image, batch-level
                   policies locked on calibration, same-share random mix, oracle bounds.
 """
@@ -34,7 +34,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from imagenet_collect import MODELS, REFERENCE, PROBE, require, sha256, write_json, log  # noqa: E402
 
 PER_CLASS = {"router_train": 30, "calibration": 10, "heldout": 10}
-MNL = "mobilenet_v3_large"
 COARSE_K = 50
 BUDGET_PP = 1.0
 SHUFFLES = 20
@@ -169,18 +168,16 @@ PLANS = {
     "class": [("class", a, src, s) for a in ("res64", "res64w")
               for src in ("val:30000", "thumbs:100000", "thumbs:300000", "thumbs:0") for s in (0, 1, 2)]
              + [("coarse", "res64", src, s) for src in ("val:30000", "thumbs:300000", "thumbs:0") for s in (0, 1, 2)],
-    # Pairwise MobileNetV3-Large vs ResNet101 (target: ResNet101 right and MobileNetV3-Large wrong), and
-    # a linear probe on MobileNetV3-Small features (diagnostic ceiling: needs a classifier forward pass).
-    "pairwise": [("pairwise", a, f"val:{n}", s) for a in ("res64", "res64w") for n in (8000, 30000)
-                 for s in (0, 1, 2)]
-                + [("probe", "linear", f"val:{n}", s) for n in (1000, 4000, 30000) for s in (0, 1, 2)],
+    # Linear probe on MobileNetV3-Small features (diagnostic ceiling: needs a classifier forward pass).
+    # Every router scores all eight classifiers; there is deliberately no two-model (pairwise) design.
+    "probe": [("probe", "linear", f"val:{n}", s) for n in (1000, 4000, 30000) for s in (0, 1, 2)],
 }
 PLANS["smoke"] = [("direct", "tiny32", "val:1000", 0), ("direct", "tiny32", "val:2000", 1),
                   ("class", "tiny32", "val:2000", 0), ("class", "tiny32", "thumbs:2000", 0),
-                  ("coarse", "tiny32", "val:2000", 0), ("pairwise", "tiny32", "val:2000", 0),
+                  ("coarse", "tiny32", "val:2000", 0),
                   ("probe", "linear", "val:2000", 0), ("direct", "tiny32", "ctrl:2000", 0),
                   ("direct", "tiny32", "val:2000", 0, "direct-tiny32-ctrl2000-s0")]
-PLANS["all"] = PLANS["direct"] + PLANS["control"] + PLANS["class"] + PLANS["pairwise"]
+PLANS["all"] = PLANS["direct"] + PLANS["control"] + PLANS["class"] + PLANS["probe"]
 
 
 def family_name(kind, arch, source, init=None):
@@ -199,10 +196,6 @@ def targets(R, kind, role, idx):
         return lab["labels"][idx]
     if kind == "coarse":
         return coarse_of(R)[lab["labels"][idx]]
-    if kind == "pairwise":
-        c = lab["correct"]
-        need = c[MODELS.index(REFERENCE), idx] & ~c[MODELS.index(MNL), idx]
-        return need[:, None].astype(np.float32)
     raise ValueError(kind)
 
 
@@ -228,7 +221,7 @@ def train_one(R, out_dir, kind, arch, source, seed, init, args):
     pos = {int(v): i for i, v in enumerate(idx)}
     yt = torch.as_tensor(y_all[[pos[int(i)] for i in it]], device=dev)
     yv = torch.as_tensor(y_all[[pos[int(i)] for i in iv]], device=dev)
-    nout = {"direct": 8, "probe": 8, "class": 1000, "coarse": COARSE_K, "pairwise": 1}[kind]
+    nout = {"direct": 8, "probe": 8, "class": 1000, "coarse": COARSE_K}[kind]
     classify = kind in ("class", "coarse")
 
     if kind == "probe":
@@ -483,15 +476,11 @@ def choose_batch(rule, stat, param, cheap_order, ref):
             out[ok] = m
             done |= ok
         return out
-    if rule == "pair":                                  # MobileNetV3-Large if mean P(need R101) <= tau
-        q = stat["Q"][:, 0]
-        return np.where(q <= param, MODELS.index(MNL), ref)
     raise ValueError(rule)
 
 
 GRIDS = {"A": np.concatenate([[0], np.geomspace(1e-3, 2, 60)]),
-         "B": np.linspace(-0.05, 0.3, 36), "C": np.linspace(0.5, 0.99, 50),
-         "pair": np.linspace(0, 0.5, 51)}
+         "B": np.linspace(-0.05, 0.3, 36), "C": np.linspace(0.5, 0.99, 50)}
 
 
 def evaluate_choice(choice, acc_b, cost_vec, router_cost):
@@ -517,10 +506,11 @@ def random_mix(choice, acc_b, perms, seed):
     return exact, np.array(vals)
 
 
-def per_image_counts(chosen_correct, ref_correct, mnl_correct):
+def per_image_counts(chosen_correct, ref_correct, any_correct):
+    """saves: chosen right where ResNet101 is wrong; losses: the reverse; save_pool: ResNet101 wrong but at
+    least one of the eight classifiers right (the most any router could save)."""
     return dict(saves=int((chosen_correct & ~ref_correct).sum()), losses=int((~chosen_correct & ref_correct).sum()),
-                rescues=int((chosen_correct & ~ref_correct & ~mnl_correct).sum()),
-                rescue_pool=int((~ref_correct & ~mnl_correct).sum()))
+                save_pool=int((~ref_correct & any_correct).sum()))
 
 
 def analyze(args):
@@ -588,9 +578,6 @@ def analyze(args):
                 T = tables[tn]
                 variants.append((f"lookup[{tn}]", lambda name, T=T: (lambda p: None if p is None else
                                  T @ p.astype(float).T)(pick(z["val"], name))))
-        elif kind == "pairwise":
-            variants.append(("pair", lambda name: (lambda a: None if a is None else a.T.astype(float))(
-                pick(z["val"], name))))
         for vname, fn in variants:
             key = family_name(kind, meta["arch"], meta["source"], meta["init"]) + (
                 "" if vname == "score" else f"|{vname}")
@@ -622,16 +609,6 @@ def analyze(args):
 
     # ---- Part 1: AUROC and right-minus-wrong gap per model
     for key, f in sorted(fams.items()):
-        if f["kind"] == "pairwise":
-            for name in ("calibration", "heldout", "v2"):
-                if name not in sets:
-                    continue
-                c = corr(name)
-                need = c[MODELS.index(REFERENCE)] & ~c[MODELS.index(MNL)]
-                vals = [auroc(s[name][0], need) for s in f["seeds"].values() if s[name] is not None]
-                report["auroc"].append(dict(router=key, set=name, target="R101 right & MNv3-L wrong",
-                                            auroc=vals))
-            continue
         for name in sets:
             c = corr(name)
             per_seed = []
@@ -662,19 +639,14 @@ def analyze(args):
                 if s.get("calibration") is None:
                     continue
                 c_cal = corr("calibration")
-                if f["kind"] == "pairwise":
-                    P_cal, P_ev = None, None
-                    Q_cal = s["calibration"]
-                    Q_ev = {e: s[e] for e in eval_sets if s.get(e) is not None}
-                else:
-                    P_cal, P_ev = calibrate(s["calibration"], c_cal,
-                                            {e: s[e] for e in eval_sets if s.get(e) is not None})
+                P_cal, P_ev = calibrate(s["calibration"], c_cal,
+                                        {e: s[e] for e in eval_sets if s.get(e) is not None})
                 T_sets = {}
                 if "_top_class" in s:
                     T = tables["val30k_coarse"] if f["kind"] == "coarse" else tables["val30k"]
                     T_sets = {name: T[:, s["_top_class"][name]] for name in ["calibration"] + eval_sets
                               if s["_top_class"].get(name) is not None}
-                rules = ["pair"] if f["kind"] == "pairwise" else (["A", "C"] + (["B"] if T_sets else []))
+                rules = ["A", "C"] + (["B"] if T_sets else [])
                 if f["kind"] == "probe":
                     tag = "diagnostic ceiling (needs a MobileNetV3-Small pass; router cost not counted)"
                 elif f["source"].startswith("ctrl") or f["init"]:
@@ -686,10 +658,8 @@ def analyze(args):
                 # -- per image (B=1 analysis; costs per image at batch 64)
                 per_img = np.array([cost[m][64] / 64 for m in MODELS])
                 ref_img = per_img[MODELS.index(REFERENCE)]
-                r_img = (rcost.get(64, 0.0) / 64) if f["kind"] != "probe" else float("nan")
+                r_img = (rcost.get(64, 0.0) / 64) if f["kind"] != "probe" else 0.0
                 for rule in rules:
-                    if rule == "pair":
-                        continue
                     for name, P, Tm in [("calibration", P_cal, T_sets.get("calibration"))] + \
                             [(e, P_ev.get(e), T_sets.get(e)) for e in eval_sets]:
                         if P is None or (rule == "B" and Tm is None):
@@ -749,7 +719,7 @@ def analyze(args):
                                        saving_pct=100 * (1 - (per_img[ch].mean() + r_img) / ref_img),
                                        shares=(np.bincount(ch, minlength=8) / len(ch)).round(4).tolist(),
                                        meets_budget_on_calibration=bool(ok) or rule == "C",
-                                       **per_image_counts(chosen, c[MODELS.index(REFERENCE)], c[MODELS.index(MNL)]))
+                                       **per_image_counts(chosen, c[MODELS.index(REFERENCE)], c.any(0)))
                         report["selection"].append(row)
 
                 # -- batch level (deployable: one classifier per batch)
@@ -763,18 +733,12 @@ def analyze(args):
                     for name in ["calibration"] + eval_sets:
                         c = corr(name)
                         arr = {"acc": c.astype(float)}
-                        if f["kind"] == "pairwise":
-                            q = Q_cal if name == "calibration" else Q_ev.get(name)
-                            if q is None:
-                                continue
-                            arr["Q"] = q
-                        else:
-                            P = P_cal if name == "calibration" else P_ev.get(name)
-                            if P is None:
-                                continue
-                            arr["P"] = P
-                            if name in T_sets:
-                                arr["T"] = T_sets[name]
+                        P = P_cal if name == "calibration" else P_ev.get(name)
+                        if P is None:
+                            continue
+                        arr["P"] = P
+                        if name in T_sets:
+                            arr["T"] = T_sets[name]
                         # same batchings for every router (paired comparison across routers)
                         st = batch_stats(arr, c.shape[1], B, SHUFFLES, seed=SET_SEED[name])
                         st["rel"] = cvec / cvec[ref]
@@ -855,9 +819,6 @@ def render(rep):
           "| router | set | mean AUROC | mean gap | own-train AUROC | min/max model AUROC (seed mean) | class acc |",
           "|---|---|---|---|---|---|---|"]
     for r in rep["auroc"]:
-        if "per_model_auroc" not in r:
-            L.append(f"| {r['router']} | {r['set']} | {mmm(r['auroc'])} | - | - | target: {r['target']} | - |")
-            continue
         pm = np.array(r["per_model_auroc"])            # (8, seeds)
         gp = np.array(r["per_model_gap"])
         tr = [float(np.mean(x)) for x in r["train_auroc"]]
@@ -866,7 +827,7 @@ def render(rep):
                  f"{mmm(tr)} | {pm.mean(1).min():.3f} / {pm.mean(1).max():.3f} | {mmm([x for x in ca if x is not None])} |")
     for objective in ("latency", "energy"):
         L += ["", f"## Per-image selection, objective = {objective} (B=1 analysis, costs per image at B=64)", "",
-              "| router | rule | set | tag | gap vs R101 pp | saving % | saves | losses | rescues/pool |",
+              "| router | rule | set | tag | gap vs R101 pp | saving % | saves | losses | save pool |",
               "|---|---|---|---|---|---|---|---|---|"]
         rows = [r for r in rep["selection"] if r["objective"] == objective and "acc" in r]
         groups = {}
@@ -875,8 +836,7 @@ def render(rep):
         for (rt, rule, st, tag), rs in sorted(groups.items()):
             L.append(f"| {rt} | {rule} | {st} | {tag} | {mmm([x['gap_pp'] for x in rs])} | "
                      f"{mmm([x['saving_pct'] for x in rs])} | {np.mean([x['saves'] for x in rs]):.0f} | "
-                     f"{np.mean([x['losses'] for x in rs]):.0f} | {np.mean([x['rescues'] for x in rs]):.0f}/"
-                     f"{rs[0]['rescue_pool']} |")
+                     f"{np.mean([x['losses'] for x in rs]):.0f} | {rs[0]['save_pool']} |")
         L += ["", f"## Batch-level policies (one classifier per batch), objective = {objective}", "",
               "Locked on calibration with the 1 pp budget vs the best fixed classifier; fallback rows are not routing.",
               "", "| router | rule | B | set | routed seeds | gap vs R101 pp | saving % | routed minus same-share random pp | p | oracle saving % |",
