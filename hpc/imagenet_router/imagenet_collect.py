@@ -337,10 +337,11 @@ def costs(args):
         return routers[arch](x.contiguous(memory_format=torch.channels_last)).float().cpu()
 
     rows = []
+    probe = tuple(int(b) for b in args.batches.split(",")) if args.batches else PROBE
     gen = torch.Generator(device=dev).manual_seed(0)
     jobs = [("model", n) for n in MODELS] + [("router", a) for a in ROUTER_ARCHS]
     with torch.inference_mode():
-        for b in PROBE:
+        for b in probe:
             x8 = torch.randint(0, 256, (b, 3, 224, 224), device=dev, dtype=torch.uint8, generator=gen)
             peak = {}
             for rep in range(args.repeats):
@@ -376,7 +377,7 @@ def costs(args):
     info["rows"] = rows
     summary = {}
     for kind, name in jobs:
-        for b in PROBE:
+        for b in probe:
             r = [x for x in rows if x["name"] == name and x["batch"] == b]
             summary.setdefault(name, {})[b] = dict(
                 kind=kind, latency_ms=float(np.median([x["median_ms"] for x in r])),
@@ -410,6 +411,7 @@ def main(argv=None):
     k = sub.add_parser("costs")
     k.add_argument("--output", required=True)
     k.add_argument("--repeats", type=int, default=5)
+    k.add_argument("--batches", default="", help="comma-separated batch sizes (default 8,16,32,64,128)")
     k.add_argument("--warmup", type=int, default=20)
     k.add_argument("--min-seconds", type=float, default=2.0)
     k.add_argument("--idle-seconds", type=float, default=10.0)
