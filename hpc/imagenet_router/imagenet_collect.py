@@ -97,9 +97,9 @@ def build_manifest(args):
                 rng = np.random.default_rng([args.seed, order[d.name]])
                 files = [files[i] for i in sorted(rng.choice(len(files), args.per_class, replace=False))]
             rows += [(str(f), order[d.name]) for f in files]
-    elif args.layout == "v2":            # ImageNetV2: root/<0..999>/*.jpeg, folder name = class index
+    elif args.layout in ("v2", "index"):  # root/<0..999>/*: folder name = class index (ImageNetV2, fetch_data.py)
         dirs = [p for p in root.iterdir() if p.is_dir()]
-        require(sorted(int(p.name) for p in dirs) == list(range(1000)), "ImageNetV2 needs folders 0..999")
+        require(sorted(int(p.name) for p in dirs) == list(range(1000)), "Need class folders 0..999")
         for d in sorted(dirs, key=lambda p: int(p.name)):
             rows += [(str(f), int(d.name)) for f in sorted(d.iterdir()) if f.suffix.lower() in IMG_EXT]
     elif args.layout == "flat-csv":      # root/*.JPEG + Kaggle LOC_val_solution.csv (ImageId,PredictionString)
@@ -394,7 +394,7 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("manifest")
     m.add_argument("--root", required=True)
-    m.add_argument("--layout", choices=("wnid", "v2", "flat-csv"), required=True)
+    m.add_argument("--layout", choices=("wnid", "v2", "index", "flat-csv"), required=True)
     m.add_argument("--wnids", help="file with the 1000 WordNet ids (default: class folders of --root)")
     m.add_argument("--labels", help="LOC_val_solution.csv for --layout flat-csv")
     m.add_argument("--per-class", type=int, default=0, help="sample this many images per class (train control)")
