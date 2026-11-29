@@ -69,6 +69,9 @@ NETS = {
     "set-tiny16": ("set", "tiny16", False),          # batch-set (DeepSets) router
     "ordinal-tiny16": ("ordinal", "tiny16", False),  # smallest sufficient model
     "disagree-tiny16": ("disagree", "tiny16", False),  # classifier disagreement (label-free target)
+    # PC screen's direct-wide32+rank (router_tests_rank_recipe.md): wide32 correctness head trained with a
+    # within-model pairwise ranking loss + 0.1 x BCE; retrained here because the PC saved no weights
+    "rank-wide32": ("rank", "wide32", False),
 }
 # cross-fit family: (old 3k/2k family, network, kind, table)
 #   table "fold" = training folds (4k), "valfold" = classifier-validation + training folds,
@@ -84,10 +87,12 @@ CF_ROUTERS = {
     "set-tiny16-4k": (None, "set-tiny16", "set", None),
     "ordinal-tiny16-4k": (None, "ordinal-tiny16", "ordinal", None),
     "disagree-tiny16-4k": (None, "disagree-tiny16", "disagree", None),
+    "direct-wide32rank-4k": (None, "rank-wide32", "direct", None),
 }
 # A40 router cost source per family (the new routers share the tiny16 encoder; their heads are a few
 # hundred multiply-adds, so direct-tiny16's measured cost is used and flagged as estimated).
 COST_SOURCE = {f: (old if old is not None else "direct-tiny16-3k") for f, (old, *_r) in CF_ROUTERS.items()}
+COST_SOURCE["direct-wide32rank-4k"] = "direct-wide32-3k"  # same network, so the same A40 cost
 COST_ESTIMATED = tuple(f for f, (old, *_r) in CF_ROUTERS.items() if old is None)
 SET_BATCHES = (8, 16, 32, 64, 128)
 CONTROLS = ()  # the classifier-train (48k/49k) table control was dropped: it only showed the expected overfit
@@ -225,7 +230,7 @@ def router_model(arch, task):
     if task == "disagree":
         return nn.ModuleDict(dict(encoder=encoder, dis=nn.Linear(c, 1)))
     return nn.ModuleDict(dict(encoder=encoder,
-                              **({"classes": nn.Linear(c, 100)} if task != "correctness" else {}),
+                              **({"classes": nn.Linear(c, 100)} if task not in ("correctness", "rank") else {}),
                               **({"correct": nn.Linear(c, 8)} if task != "class" else {})))
 
 
@@ -250,6 +255,21 @@ def _ordinal_head_class():
 
 def OrdinalHead(c, k):
     return _ordinal_head_class()(c, k)
+
+
+def rank_loss(z, t, bce_weight=0.1):
+    """PC screen's +rank loss: for each classifier with both outcomes in the minibatch, the mean over
+    ALL (right, wrong) image pairs of softplus(-(z_right - z_wrong)); mean over classifiers, plus
+    0.1 x BCE-with-logits over all entries. z: logits (n x 8), t: 0/1 targets."""
+    import torch
+    from torch.nn import functional as F
+    terms = []
+    for j in range(z.shape[1]):
+        pos, neg = z[t[:, j] > .5, j], z[t[:, j] < .5, j]
+        if len(pos) and len(neg):
+            terms.append(F.softplus(-(pos[:, None] - neg[None, :])).mean())
+    bce = F.binary_cross_entropy_with_logits(z, t)
+    return (torch.stack(terms).mean() if terms else 0 * bce) + bce_weight * bce
 
 
 def train_net(task, arch, x, t, y, table, seed, epochs=RECIPE["epochs"]):
@@ -285,6 +305,12 @@ def train_net(task, arch, x, t, y, table, seed, epochs=RECIPE["epochs"]):
     for _ in range(epochs):
         for idx in np.array_split(rng.permutation(len(x)), minibatches(len(x))):
             h = net["encoder"](x[idx])
+            if task == "rank":
+                loss = rank_loss(net["correct"](h), t[idx])
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+                continue
             if task in ("ordinal", "disagree"):
                 q = (net["ord"](h) if task == "ordinal" else net["dis"](h)).sigmoid()
                 loss = F.binary_cross_entropy(q, t[idx])
@@ -365,6 +391,8 @@ def crossfit(data, seeds=SEEDS, epochs=RECIPE["epochs"], folds_to_run=None, log=
                       "valfold": class_table(correct, labels, np.concatenate([val, fit_pool])),
                       "all": class_table(correct, labels, np.concatenate([ctrain, val, fit_pool]))}
             for net_name, (task, arch, add_val) in NETS.items():
+                if data.get("nets") and net_name not in data["nets"]:
+                    continue
                 fit = np.concatenate([val, fit_pool]) if add_val else fit_pool
                 r = torch.as_tensor(np.array([rows[int(i)] for i in fit]), device=data["train_x"][arch].device)
                 x = data["train_x"][arch][r]
@@ -384,7 +412,8 @@ def crossfit(data, seeds=SEEDS, epochs=RECIPE["epochs"], folds_to_run=None, log=
                     torch.save(dict(state={k: v.cpu() for k, v in net.state_dict().items()},
                                     mix=None if mix is None else mix.cpu(),
                                     head=set_head(net) if task == "set" else None,
-                                    meta=dict(task=task, architecture=arch, seed=seed, fit="pool5k" + ("+val5k" if add_val else ""),
+                                    meta=dict(task=task, architecture=arch, seed=seed,
+                                              columns=list(data.get("bank_names") or []), fit="pool5k" + ("+val5k" if add_val else ""),
                                               images=len(fit), minibatches_per_epoch=minibatches(len(fit)),
                                               epochs=epochs, **{k: v for k, v in RECIPE.items() if k != "epochs"},
                                               tables={k: v.tolist() for k, v in tables.items()})),
@@ -513,7 +542,9 @@ def run_train(args):
     score_x = {k: v.to(dev) for k, v in score_x.items()}
     print(json.dumps(dict(event="device", device=dev if dev == "cpu" else torch.cuda.get_device_name(0))), flush=True)
     data = dict(pool=pool, val=val, ctrain=ctrain, labels=labels, correct=correct, fold=fold, rows=rows,
-                train_x=train_x, score_x=score_x, cost_order=cost_order, disagreement=dis)
+                train_x=train_x, score_x=score_x, cost_order=cost_order, disagreement=dis,
+                nets=args.nets, bank_names=bank_names)
+    require(not args.nets or set(args.nets) <= set(NETS), f"Unknown networks {args.nets}")
     print(json.dumps(dict(event="cost_order", cheapest_first=[bank_names[j] for j in cost_order])), flush=True)
 
     if args.dry_run:
@@ -537,6 +568,8 @@ def run_train(args):
     batches = (8, 16, 32, 64, 128)
     manifest = []
     for fam, (old, net_name, kind, tkey) in CF_ROUTERS.items():
+        if args.nets and net_name not in args.nets:
+            continue
         src = COST_SOURCE[fam]
         for seed in SEEDS:
             extra = {}
@@ -842,6 +875,7 @@ def main(argv=None):
     p.add_argument("--router-costs", type=Path, default=None,
                    help="train: a40_routers_v1/router_costs.json to attach A40 router costs (else accuracy-only)")
     p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--nets", nargs="*", default=None, help="train: only these networks (default all), e.g. rank-wide32")
     p.add_argument("--epochs", type=int, default=RECIPE["epochs"], help="train: keep the screen's 20 (smoke tests only)")
     p.add_argument("--crossfit", type=Path, help="report: the train phase output")
     p.add_argument("--old-policy", type=Path, default=None, help="report: the 3k/2k policy.json to compare with")
