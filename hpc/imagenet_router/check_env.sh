@@ -3,10 +3,10 @@
 : "${SCRATCH_FLASH:?Set SCRATCH_FLASH to the scratch root}"
 HPC_PYTHON="${HPC_PYTHON:-${SCRATCH_FLASH}/envs/edge-ai/bin/python}"
 CODE="$(cd "$(dirname "$0")/../.." && pwd)"
-export PYTHONPATH="${CODE}:${SCRATCH_FLASH}/envs/trt-overlay"
+export PYTHONPATH="${CODE}:${SCRATCH_FLASH}/envs/trt-overlay:${SCRATCH_FLASH}/cache/pyarrow-overlay"
 cd "$CODE" && "$HPC_PYTHON" -B - <<'PY'
 import importlib
-for m in ["numpy", "torch", "torchvision", "PIL", "pynvml"]:
+for m in ["numpy", "torch", "torchvision", "PIL", "pynvml", "pyarrow"]:
     try:
         mod = importlib.import_module(m); print("ok ", m, getattr(mod, "__version__", ""))
     except Exception as e:

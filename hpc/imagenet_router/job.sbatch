@@ -8,7 +8,7 @@ HPC_PYTHON="${HPC_PYTHON:-${SCRATCH_FLASH}/envs/edge-ai/bin/python}"
 CODE="${IMAGENET_ROUTER_CODE:-${SCRATCH_FLASH}/eeai-imagenet-router}"
 cd "$CODE"
 export TORCH_HOME="${TORCH_HOME:-${SCRATCH_FLASH}/cache/torch}"
-export PYTHONPATH="${CODE}:${SCRATCH_FLASH}/envs/trt-overlay${PYTHONPATH:+:${PYTHONPATH}}"
+export PYTHONPATH="${CODE}:${SCRATCH_FLASH}/envs/trt-overlay:${SCRATCH_FLASH}/cache/pyarrow-overlay${PYTHONPATH:+:${PYTHONPATH}}"
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}" MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-4}" PYTHONUNBUFFERED=1
 echo "host=$(hostname) job=${SLURM_JOB_ID:-} code=$CODE commit=$(git rev-parse --short HEAD 2>/dev/null || echo none)"
 command -v nvidia-smi >/dev/null && nvidia-smi --query-gpu=name,uuid,memory.total,power.limit --format=csv || true
