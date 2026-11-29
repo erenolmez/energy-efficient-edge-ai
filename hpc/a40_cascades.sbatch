@@ -1,0 +1,48 @@
+#!/bin/bash
+#SBATCH --job-name=a40-cascades
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --gres=gpu:1
+#SBATCH --mem=48G
+#SBATCH --time=06:00:00
+#SBATCH --partition=gpu_a40_ext
+#SBATCH --requeue
+# Job 4, confidence cascades on the A40 (hpc/a40_cascades.py), one phase per job:
+#   sbatch ... hpc/a40_cascades.sbatch train      ResNet8 on the 40k classifier_train images (GPU, minutes)
+#   sbatch ... hpc/a40_cascades.sbatch calibrate  dev fit + measured cost table + lock on router_calibration 2k
+#   sbatch ... hpc/a40_cascades.sbatch heldout    official test set, once, only with the lock
+# Resumable after a node failure (--requeue): a finished phase is skipped, a half-written one restarts.
+set -euo pipefail
+: "${SLURM_JOB_ID:?Submit through the scheduler}"
+PHASE="${1:?phase: train | calibrate | heldout}"
+SCRATCH_FLASH="${SCRATCH_FLASH:-/mnt/beegfs/eolmez}"
+STUDY_BASE="${STUDY_BASE:-${SCRATCH_FLASH}/clean_classifier_study}"
+CIFAR_DATA="${CIFAR_DATA:-${SCRATCH_FLASH}/datasets/cifar100}"
+STAGE_A="${STAGE_A:-${STUDY_BASE}/a40_engines_v1}"
+OUT="${CASCADE_OUT:-${STUDY_BASE}/a40_cascades_v1}"
+REPO="${REPO:-${SCRATCH_FLASH}/energy-efficient-edge-ai}"
+cd "$REPO"
+source hpc/a40_engines_env.sh > /dev/null
+export PYTHONUNBUFFERED=1 OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}" MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-8}"
+hostname; date -u; git rev-parse HEAD; nvidia-smi --query-gpu=name,uuid --format=csv
+"$HPC_PYTHON" -c "import torch; assert torch.cuda.is_available(), 'no GPU'; torch.ones(16, device='cuda').sum().item(); print('GPU', torch.cuda.get_device_name(0))"
+mkdir -p "$OUT"
+COMMON=(--stage-a "$STAGE_A" --base "$STUDY_BASE" --data "$CIFAR_DATA" --output "$OUT")
+case "$PHASE" in
+  train)
+    if [[ -f "$OUT/resnet8/resnet8.json" ]]; then echo "ResNet8 already trained: $OUT/resnet8"; exit 0; fi
+    rm -rf "$OUT/resnet8"
+    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_cascades --phase train "${COMMON[@]}" ;;
+  calibrate)
+    if [[ -f "$OUT/calibration/lock.json" ]]; then echo "calibration already locked: $OUT/calibration"; exit 0; fi
+    rm -rf "$OUT/calibration"
+    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_cascades --phase calibrate "${COMMON[@]}" --repeats 1 ;;
+  heldout)
+    test -f "$OUT/calibration/lock.json" || { echo "No calibration lock; run calibrate first" >&2; exit 1; }
+    if [[ -f "$OUT/heldout/cascades_heldout.json" ]]; then echo "held-out already done: $OUT/heldout"; exit 0; fi
+    rm -rf "$OUT/heldout"
+    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_cascades --phase heldout "${COMMON[@]}" --repeats 3 ;;
+  *) echo "Unknown phase $PHASE" >&2; exit 1 ;;
+esac
+date -u
