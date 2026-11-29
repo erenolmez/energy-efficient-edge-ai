@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import shutil
 import tarfile
+import urllib.error
 import urllib.request
 
 HF = "https://huggingface.co"
@@ -24,8 +25,16 @@ V2_URL = f"{HF}/datasets/vaishaal/ImageNetV2/resolve/main/imagenetv2-matched-fre
 
 
 def get(url, token=None, dest=None):
-    req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"} if token else {})
-    with urllib.request.urlopen(req, timeout=120) as r:
+    headers = {"User-Agent": "fetch-data/1.0"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=120)
+    except urllib.error.HTTPError as e:
+        hint = (" (gated dataset: accept the terms on its HuggingFace page with the account that owns the token, "
+                "and give a fine-grained token read access to public gated repos)") if e.code in (401, 403) else ""
+        raise SystemExit(f"HTTP {e.code} for {url}{hint}") from None
+    with r:
         if dest is None:
             return r.read()
         tmp = Path(str(dest) + ".part")
