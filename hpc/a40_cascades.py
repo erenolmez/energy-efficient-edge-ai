@@ -701,6 +701,7 @@ def run(args):
         crng = np.random.default_rng(args.seed + 11)
         grid_rows, locked = [], {}
         ref_acc = 100 * float(correct[ref, ci].mean())
+        ref_by_b = {}
         for b in BATCHES:
             draws = [ci[make_stream(len(ci), b, crng)[0]] for _ in range(1 if b == 1 else args.draws)]
             cands = {}
@@ -722,17 +723,24 @@ def run(args):
                     row["lift_pp"] = row["acc"] - row["random_acc"]
                     row["saving_pct"] = {o: 100 * (1 - row["cost"][o] * b / fixed_cost(ref, b, o)) for o in OBJECTIVES}
                     cands[fam].append(row); grid_rows.append(row)
+            # R101 on exactly the same draws (B > 1 drops the stream remainder), so gaps are paired
+            ref_row = next(r for r in cands["fixed"] if r["policy"]["model"] == ref)
+            ref_b = ref_row["acc"]
+            for fam in FAMILIES:
+                for row in cands[fam]:
+                    row["gap_pp"] = row["acc"] - ref_b
+            ref_by_b[str(b)] = ref_b
             for fam in FAMILIES[:-1]:
                 for o in OBJECTIVES:
                     for target, budget in (("budget", BUDGET_PP), ("no-loss", 0.0)):
-                        best = lock_choice(cands[fam] + cands["fixed"], ref_acc, o, budget)
+                        best = lock_choice(cands[fam] + cands["fixed"], ref_b, o, budget) or ref_row  # R101 = fallback
                         locked[f"{fam}|{b}|{o}|{target}"] = dict(
                             family=fam, batch=b, objective=o, target=target, fallback=best["family"] == "fixed",
                             policy=best["policy"], cal_acc=best["acc"], cal_gap_pp=best["gap_pp"], cal_lift_pp=best["lift_pp"],
                             predicted_saving_pct=best["saving_pct"][o], shares=best["shares"])
                         log(event="lock", key=f"{fam}|{b}|{o}|{target}", name=best["policy"]["name"],
                             gap=best["gap_pp"], saving=best["saving_pct"][o])
-        cal_info = dict(ref_acc=ref_acc, grid=grid_rows, fit=fit, locked=locked)
+        cal_info = dict(ref_acc=ref_acc, ref_acc_by_batch=ref_by_b, grid=grid_rows, fit=fit, locked=locked)
         test_idx = None
     else:
         locked = lock["locked"]
@@ -858,6 +866,7 @@ def run(args):
                 break
             i = k % nb
             t0 = time.perf_counter()
+            s_ev = torch.cuda.Event(enable_timing=True); s_ev.record(stream)
             raw = raw_dev[:b]; raw.copy_(host[i * b:(i + 1) * b], non_blocking=True)
             got, rest = exec_request(pol, raw, b, pad, sub_stream=True)
             if rest is None:
@@ -877,13 +886,13 @@ def run(args):
                     ans.index_copy_(0, d, E[ref](xs).argmax(1)[:kk])
                     out_h = torch.empty(b, dtype=torch.int64, pin_memory=True)
                     out_h.copy_(ans, non_blocking=True)
-                    done = torch.cuda.Event(); done.record(stream2)
+                    done = torch.cuda.Event(enable_timing=True); done.record(stream2)
                 stream.wait_event(xs_ev)  # the next request may overwrite x128_dev only after the gather
-                pending.append((k, t0, out_h, done, (ans, d, xs, arr)))  # keep tensors alive until done
+                pending.append((k, s_ev, out_h, done, (ans, d, xs, arr)))  # keep tensors alive until done
                 # finish the previous request (two in flight at most)
                 while len(pending) > 1 or (pending and pending[0][3].query()):
-                    kq, tq, oh, dn, _ = pending.pop(0); dn.synchronize()
-                    lat.append(time.perf_counter() - tq); total_img += b
+                    kq, sq, oh, dn, _ = pending.pop(0); dn.synchronize()
+                    lat.append(sq.elapsed_time(dn) / 1000); total_img += b  # GPU-side start to answer
                     if measuring and kq < nb:
                         served[kq] = oh.numpy()[:b]
             else:  # pooled
@@ -900,8 +909,8 @@ def run(args):
         if pool:
             flush_pool(pool, pool_x, b, lat, served, nb); total_img += b * len(pool); pool.clear()
         while pending:
-            kq, tq, oh, dn, _ = pending.pop(0); dn.synchronize()
-            lat.append(time.perf_counter() - tq); total_img += b
+            kq, sq, oh, dn, _ = pending.pop(0); dn.synchronize()
+            lat.append(sq.elapsed_time(dn) / 1000); total_img += b
             if kq < nb:
                 served[kq] = oh.numpy()[:b]
         torch.cuda.synchronize()
