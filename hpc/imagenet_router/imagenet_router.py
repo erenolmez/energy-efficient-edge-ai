@@ -177,6 +177,9 @@ PLANS["smoke"] = [("direct", "tiny32", "val:1000", 0), ("direct", "tiny32", "val
                   ("coarse", "tiny32", "val:2000", 0),
                   ("probe", "linear", "val:2000", 0), ("direct", "tiny32", "ctrl:2000", 0),
                   ("direct", "tiny32", "val:2000", 0, "direct-tiny32-ctrl2000-s0")]
+# Shorter sub-plans so training can run as several jobs in parallel (better queue backfill).
+for _a in ("tiny32", "res64", "res64w"):
+    PLANS[f"direct_{_a}"] = [p for p in PLANS["direct"] if p[1] == _a]
 PLANS["all"] = PLANS["direct"] + PLANS["control"] + PLANS["class"] + PLANS["probe"]
 
 
