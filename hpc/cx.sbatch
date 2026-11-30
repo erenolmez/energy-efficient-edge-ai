@@ -10,6 +10,7 @@
 #   sbatch ... hpc/cx.sbatch dump                     bank logits + MNv3-L features (dev/cal and test, separate files) + groups.json
 #   sbatch ... hpc/cx.sbatch groups                   class groups for design 2 (dev only; CPU is enough)
 #   sbatch ... hpc/cx.sbatch train moe|groups|dense   shared-trunk system, then its dev/cal/test outputs
+#   sbatch ... hpc/cx.sbatch path [system]            A40 trunk/branch execution-path timing (gpu_a40)
 #   sbatch ... hpc/cx.sbatch calibrate [bankonly]     fit on dev, lock on cal; bankonly = fusion/featroute only, in cx_v1/bank_only
 #   sbatch ... hpc/cx.sbatch heldout [bankonly]       test 10k once against that lock
 # Partition, GPU or CPU are chosen on the sbatch command line. Finished steps are skipped.
@@ -52,6 +53,12 @@ case "$STEP" in
     else
       echo "Training paused (signal or time); resubmit the same command to resume from $SD/latest.pt"
     fi ;;
+  path)
+    if [[ -f "$OUT/path/path.json" ]]; then echo "path done"; cat "$OUT/path/path.md"; exit 0; fi
+    rm -rf "$OUT/path"
+    SYSARG=(); [[ -n "${2:-}" ]] && SYSARG=(--system "$OUT/systems/$2")
+    "${PY[@]}" hpc.cx_path --base "$BASE" --data "$DATA" --stage-a "$STAGE_A" --output "$OUT/path" ${SYSARG[@]+"${SYSARG[@]}"}
+    cat "$OUT/path/path.md" ;;
   calibrate|heldout)
     SYS=(); LOCK="$OUT"
     if [[ "${2:-}" == bankonly ]]; then
