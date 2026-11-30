@@ -270,14 +270,15 @@ def run(args):
     from hpc.scratch_recipes import make_plan
 
     heldout = args.phase in ("heldout", "family-locks")
-    extra = args.phase == "family-locks"       # test-set follow-up of every family's own lock not already timed
+    extra = args.phase in ("family-locks", "tiny-trt")   # test-set follow-up of every family's own lock not already timed
+    tiny_trt = args.phase == "tiny-trt"        # the same TinyCNN locks, re-timed with TensorRT FP16 router engines
     require(os.environ.get("SLURM_JOB_ID"), "Run on a Slurm allocation, not a login node")
     require(torch.cuda.is_available(), "Needs the A40")
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     gpu = torch.cuda.get_device_name(0)
     require("A40" in gpu or args.allow_other_gpu, f"Expected an A40, got {gpu}")
-    out = args.output / ("heldout_family_locks" if extra else "heldout" if heldout else "calibration")
+    out = args.output / ("heldout_tiny_trt" if tiny_trt else "heldout_family_locks" if extra else "heldout" if heldout else "calibration")
     require(not out.exists(), f"{out} exists; each phase runs once")
     code_sha = {p.name: sha256(p) for p in (Path(__file__), Path(__file__).with_name("router_suite.py"),
                                             Path(__file__).with_name("router_ablation.py"))}
@@ -529,12 +530,48 @@ def run(args):
 
             def forward(self, x):
                 p8 = self.net(x).float().sigmoid()
-                z = torch.zeros(len(x), 100, device=x.device)
-                return torch.cat([z, p8, torch.zeros(len(x), 1, device=x.device)], 1)
+                z1 = p8[:, :1] * 0                     # batch-dynamic zeros (ONNX-exportable)
+                return torch.cat([z1.expand(-1, 100), p8, z1], 1)
 
         for key, sk in (("tiny8k", "tinycnn-e2e-dev8k"), ("tiny3k", "tinycnn-e2e-3k")):
             net_ = RA.tiny_net(outputs=8).cuda().eval(); net_.load_state_dict(abl[sk])
             TR[key] = E2E(net_).cuda().eval()
+        if tiny_trt:   # same weights, exported to ONNX and built as TensorRT FP16 engines like the ResNet8x2 router
+            tiny_parity = {}
+            for key in list(TR):
+                onnx_t, eng_t = out / "engines" / f"{key}.onnx", out / "engines" / f"{key}_fp16.engine"
+                kw = dict(input_names=["input"], output_names=["out"], opset_version=17,
+                          dynamic_axes={"input": {0: "batch"}, "out": {0: "batch"}})
+                if "dynamo" in inspect.signature(torch.onnx.export).parameters:
+                    kw["dynamo"] = False
+                with torch.no_grad():
+                    torch.onnx.export(TR[key], torch.zeros(2, 3, 32, 32, device="cuda"), str(onnx_t), **kw)
+                builder = trt.Builder(logger)
+                network = builder.create_network(0)
+                parser = trt.OnnxParser(network, logger)
+                require(parser.parse(onnx_t.read_bytes()), f"{key} ONNX parse failed")
+                config = builder.create_builder_config()
+                config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 256 * 1024 ** 2)
+                config.set_flag(trt.BuilderFlag.FP16)
+                profs = [(b, b, b) for b in STATIC] + [(1, 32, MAX_BATCH)]
+                for lo, opt, hi in profs:
+                    prof = builder.create_optimization_profile()
+                    prof.set_shape("input", (lo, 3, 32, 32), (opt, 3, 32, 32), (hi, 3, 32, 32))
+                    config.add_optimization_profile(prof)
+                blob = builder.build_serialized_network(network, config)
+                require(blob is not None, f"{key} engine build failed")
+                eng_t.write_bytes(bytes(blob))
+                del builder, network, parser, config, blob
+                eng = Engine(eng_t.read_bytes(), profs, out_cols=109)
+                with torch.inference_mode(), torch.cuda.stream(stream):
+                    raw = raw_dev[:MAX_BATCH]; raw.copy_(host_all[:MAX_BATCH], non_blocking=True)
+                    x32 = prep32(raw)
+                    d = float((eng(x32).float()[:, 100:109] - TR[key](x32).float()[:, 100:109]).abs().max())
+                stream.synchronize()
+                tiny_parity[key] = d
+                require(d < 0.05, f"{key} TensorRT parity failed: max |dP| = {d}")
+                TR[key] = eng
+            log(event="tiny_trt_parity", **tiny_parity)
         with torch.inference_mode(), torch.cuda.stream(stream):
             for key, mdl in TR.items():
                 pk, ck_, Pk = np.zeros(n, np.int64), np.zeros(n), np.zeros((n, 9))
@@ -556,8 +593,8 @@ def run(args):
     backend.stream, backend.prep128, backend.prep32 = stream, prep128, prep32
     backend.bank = lambda j, x: E[j](x)
     def _router(key, x32):
-        if key == "r8w2":
-            return RW(x32)
+        if key == "r8w2" or tiny_trt:
+            return (RW if key == "r8w2" else TR[key])(x32)
         with torch.autocast("cuda", dtype=torch.float16):     # TinyCNN routers: PyTorch FP16 (no TensorRT engine)
             return TR[key](x32)
     backend.router = _router
@@ -737,6 +774,11 @@ def run(args):
         locked.update(family_own_locks(grid_rows, dict(locked), FAMILIES[:-1], BATCHES))   # every family gets an arm
         cal_info = dict(fit=fit, grid=grid_rows, locked=locked, head=head_info, head_auroc_calibration=head_auroc,
                         class_table_images_per_class_median=float(np.median(n_c)))
+    elif tiny_trt:   # the TinyCNN locks made by the family-locks run (PyTorch costs), unchanged; only re-timed
+        prev = json.loads((args.output / "heldout_family_locks" / "routers2_family-locks.json").read_text())
+        locked = {k: v for k, v in prev["locked"].items() if k.split("|")[0].startswith("tiny")}
+        require(locked, "No TinyCNN locks in the family-locks result")
+        cal_info = dict(source="heldout_family_locks/routers2_family-locks.json (TinyCNN locks only)")
     elif extra:
         grid = json.loads((args.output / "calibration" / "routers2_calibrate.json").read_text())["calibration"]["grid"]
         fams = sorted({r["family"] for r in grid} - {"fixed"} - set(REMOVED_FAMILIES))
@@ -841,21 +883,22 @@ def run(args):
         def router_only(i):
             raw = load(i); ex._first("r8w2", raw, None, b); return None
 
-        plan_arms = [(nm, pl) for nm, pl in arms.items()] + [("router-only resnet8w2+head", None)]
+        plan_arms = ([(nm, pl) for nm, pl in arms.items()] + [("router-only resnet8w2+head", "r8w2")]
+                     + [(f"router-only {k} ({'TensorRT' if tiny_trt else 'PyTorch'})", k) for k in TR])
         for rep in range(args.repeats):
             order = list(range(len(plan_arms)))
             np.random.default_rng([args.seed, b, rep]).shuffle(order)
             for o_ in order:
                 nm, pl = plan_arms[o_]
-                if pl is None:
-                    step = router_only
+                if isinstance(pl, str):
+                    step = (lambda i, key=pl: (ex._first(key, load(i), None, b), None)[1])
                 else:
                     step = (lambda i, pol=pl[0]: ex.serve(pol, load(i), b))
                 with torch.inference_mode(), torch.cuda.stream(stream):
                     times, e, served = measure_serial(step, nb, b, energy, args.min_seconds, args.warmup_seconds)
                 row = summarize_times(times, e, b * len(times))
                 row.update(batch=b, arm=nm, repeat=rep)
-                if pl is not None:
+                if not isinstance(pl, str):
                     row["served_accuracy"] = 100 * float((served == labels[bt]).mean())
                     lab = pl[1]
                     ok_ = first_of(pl[0], mnl)
@@ -885,7 +928,9 @@ def run(args):
                 row["energy_saving_pct"] = 100 * (1 - row["energy_mj_per_image"] / refrow["energy_mj_per_image"])
         agg += made
     free, total = torch.cuda.mem_get_info()
-    label = ("HELD-OUT FAMILY LOCKS (follow-up comparison on the already-seen test 10k): each router family's own calibration lock "
+    label = ("HELD-OUT TINYCNN ROUTERS ON TENSORRT (follow-up comparison on the already-seen test 10k): the TinyCNN locks of the "
+             "family-locks run, unchanged, served with TensorRT FP16 router engines" if tiny_trt else
+             "HELD-OUT FAMILY LOCKS (follow-up comparison on the already-seen test 10k): each router family's own calibration lock "
              "that the main lock did not select" if extra else
              "HELD-OUT (follow-up comparison: this test set has been seen before), official CIFAR-100 test 10k, locked policies"
              if heldout else "CALIBRATION: thresholds/head/tables from classifier_validation + router_train, lock on router_calibration 2k; test not opened")
@@ -947,7 +992,7 @@ def markdown(res):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--phase", choices=("train", "calibrate", "heldout", "family-locks"), required=True)
+    p.add_argument("--phase", choices=("train", "calibrate", "heldout", "family-locks", "tiny-trt"), required=True)
     p.add_argument("--stage-a", type=Path, required=True)
     p.add_argument("--base", type=Path, required=True)
     p.add_argument("--data", type=Path, required=True)
