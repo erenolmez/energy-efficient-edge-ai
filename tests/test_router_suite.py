@@ -80,6 +80,20 @@ class RouterSuiteTests(unittest.TestCase):
         np.testing.assert_array_equal(S.good_enough_choice(T, order, 0.02), [3, 2])
         np.testing.assert_array_equal(S.good_enough_choice(T, order, 0.10), [1, 0])
 
+    def test_class_batch_uses_class_probabilities_times_table(self):
+        n = 8
+        Q = np.zeros((self.n, 100)); Q[:, 0] = 0.5; Q[:, 1] = 0.5
+        T = np.zeros((100, 9)); T[:, 3] = 0.9; T[0, 5], T[1, 5] = 0.95, 0.80; T[:, S.OWN] = 0.3
+        pol = dict(family="class-batch", margin=0.03, order=[S.OWN, 4, 5, 0, 3], table=T.tolist())
+        bt = np.arange(n)[None]
+        calls, lab = S.simulate2(pol, bt, self.preds, self.confs, self.P, self.ref, self.mnl, Q)
+        np.testing.assert_array_equal(lab[0], np.full(n, 5))           # 0.875 >= 0.9 - 0.03
+        self.assertEqual(calls[0][1], [(5, n)])
+        pol["margin"] = 0.01
+        _, lab = S.simulate2(pol, bt, self.preds, self.confs, self.P, self.ref, self.mnl, Q)
+        np.testing.assert_array_equal(lab[0], np.full(n, self.ref))
+        self.assertIn("class-batch", S.BATCH_LEVEL)
+
 
 if __name__ == "__main__":
     unittest.main()

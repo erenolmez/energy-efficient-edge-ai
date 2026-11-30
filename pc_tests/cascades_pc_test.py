@@ -126,6 +126,7 @@ def main(argv=None):
     for k in ("r8", "r8w2"):
         preds[k], confs[k] = np.zeros(n, np.int64), np.zeros(n)
     P = np.zeros((n, 9))
+    Q = np.zeros((n, 100), np.float32)
     host_all = torch.from_numpy(images).pin_memory()
     with torch.inference_mode(), torch.autocast("cuda", dtype=torch.float16), torch.cuda.stream(stream):
         for a in range(0, n, 128):
@@ -137,6 +138,7 @@ def main(argv=None):
             c, q = r8(x32).float().softmax(1).max(1)
             preds["r8"][a:a + 128], confs["r8"][a:a + 128] = q.cpu().numpy(), c.cpu().numpy()
             o = fused(x32).float()
+            Q[a:a + 128] = o[:, :100].softmax(1).cpu().numpy()
             c, q = o[:, :100].softmax(1).max(1)
             preds["r8w2"][a:a + 128], confs["r8w2"][a:a + 128] = q.cpu().numpy(), c.cpu().numpy()
             P[a:a + 128] = o[:, 100:].cpu().numpy()
@@ -177,7 +179,7 @@ def main(argv=None):
                 arms.setdefault(nm, Lk["policy"]); keys_of.setdefault(nm, []).append(key)
         labs = {}
         for nm, pol in arms.items():
-            _, lab = simulate2(pol, bt, preds, confs, P, ref, mnl)
+            _, lab = simulate2(pol, bt, preds, confs, P, ref, mnl, Q)
             labs[nm] = lab
             got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
             refc = correct[ref][bt].astype(float)
