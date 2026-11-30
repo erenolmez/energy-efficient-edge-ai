@@ -16,7 +16,7 @@
 # Resumable after a node failure (--requeue): a finished phase is skipped, a half-written one restarts.
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through the scheduler}"
-PHASE="${1:?phase: train | calibrate | heldout | family-locks}"
+PHASE="${1:?phase: train | calibrate | heldout | family-locks | tiny-trt}"
 SCRATCH_FLASH="${SCRATCH_FLASH:-/mnt/beegfs/eolmez}"
 STUDY_BASE="${STUDY_BASE:-${SCRATCH_FLASH}/clean_classifier_study}"
 CIFAR_DATA="${CIFAR_DATA:-${SCRATCH_FLASH}/datasets/cifar100}"
@@ -49,6 +49,11 @@ case "$PHASE" in
     if [[ -f "$OUT/heldout_family_locks/routers2_family-locks.json" ]]; then echo "family locks already done"; exit 0; fi
     rm -rf "$OUT/heldout_family_locks"
     srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_routers2 --phase family-locks "${COMMON[@]}" --repeats 3 ;;
+  tiny-trt)
+    test -f "$OUT/heldout_family_locks/routers2_family-locks.json" || { echo "Run family-locks first" >&2; exit 1; }
+    if [[ -f "$OUT/heldout_tiny_trt/routers2_tiny-trt.json" ]]; then echo "tiny-trt already done"; exit 0; fi
+    rm -rf "$OUT/heldout_tiny_trt"
+    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_routers2 --phase tiny-trt "${COMMON[@]}" --repeats 3 ;;
   *) echo "Unknown phase $PHASE" >&2; exit 1 ;;
 esac
 date -u
