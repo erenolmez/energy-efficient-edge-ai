@@ -94,6 +94,25 @@ class RouterSuiteTests(unittest.TestCase):
         np.testing.assert_array_equal(lab[0], np.full(n, self.ref))
         self.assertIn("class-batch", S.BATCH_LEVEL)
 
+    def test_family_own_locks(self):
+        try:
+            from hpc.a40_routers2 import family_own_locks
+        except Exception as exc:  # pragma: no cover
+            self.skipTest(repr(exc))
+        mk = lambda name, gap, lat, en: dict(family="head-batch", batch=1, policy=dict(name=name), acc=84 + gap, gap_pp=gap,
+                                              lift_pp=0.5, cost=dict(latency=lat, energy=en), saving_pct=dict(latency=1, energy=1),
+                                              shares=[0] * 9)
+        grid = [mk("a", -0.5, 1.0, 3.0), mk("b", -0.9, 2.0, 1.0), mk("c", -2.0, 0.1, 0.1),
+                dict(mk("x", -3.0, 0.1, 0.1), family="class-batch")]
+        main = {"head-batch|1|latency|budget": dict(family="head-batch", batch=1, fallback=False, policy=dict(name="a"))}
+        own = family_own_locks(grid, main, ["head-batch", "class-batch"], [1])
+        self.assertEqual(own["head-batch|1|latency|family-own"]["policy"]["name"], "a")
+        self.assertTrue(own["head-batch|1|latency|family-own"]["selected"])
+        self.assertEqual(own["head-batch|1|energy|family-own"]["policy"]["name"], "b")
+        self.assertFalse(own["head-batch|1|energy|family-own"]["selected"])
+        self.assertFalse(own["class-batch|1|latency|family-own"]["within_budget"])
+        self.assertEqual(own["class-batch|1|latency|family-own"]["policy"]["name"], "x")
+
 
 if __name__ == "__main__":
     unittest.main()

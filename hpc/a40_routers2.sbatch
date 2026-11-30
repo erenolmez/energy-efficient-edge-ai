@@ -12,10 +12,11 @@
 #   sbatch ... hpc/a40_routers2.sbatch train      ResNet8x2 router + TinyCNN (ablation) on the 40k classifier_train images (GPU, minutes)
 #   sbatch ... hpc/a40_routers2.sbatch calibrate  dev fit + measured cost table + lock on router_calibration 2k
 #   sbatch ... hpc/a40_routers2.sbatch heldout    official test set, once, only with the lock
+#   sbatch ... hpc/a40_routers2.sbatch family-locks  test follow-up of each family's own lock that the main lock did not select
 # Resumable after a node failure (--requeue): a finished phase is skipped, a half-written one restarts.
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through the scheduler}"
-PHASE="${1:?phase: train | calibrate | heldout}"
+PHASE="${1:?phase: train | calibrate | heldout | family-locks}"
 SCRATCH_FLASH="${SCRATCH_FLASH:-/mnt/beegfs/eolmez}"
 STUDY_BASE="${STUDY_BASE:-${SCRATCH_FLASH}/clean_classifier_study}"
 CIFAR_DATA="${CIFAR_DATA:-${SCRATCH_FLASH}/datasets/cifar100}"
@@ -43,6 +44,11 @@ case "$PHASE" in
     if [[ -f "$OUT/heldout/routers2_heldout.json" ]]; then echo "held-out already done: $OUT/heldout"; exit 0; fi
     rm -rf "$OUT/heldout"
     srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_routers2 --phase heldout "${COMMON[@]}" --repeats 3 ;;
+  family-locks)
+    test -f "$OUT/heldout/routers2_heldout.json" || { echo "Run heldout first" >&2; exit 1; }
+    if [[ -f "$OUT/heldout_family_locks/routers2_family-locks.json" ]]; then echo "family locks already done"; exit 0; fi
+    rm -rf "$OUT/heldout_family_locks"
+    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_routers2 --phase family-locks "${COMMON[@]}" --repeats 3 ;;
   *) echo "Unknown phase $PHASE" >&2; exit 1 ;;
 esac
 date -u

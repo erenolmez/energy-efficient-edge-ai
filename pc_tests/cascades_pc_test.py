@@ -149,6 +149,15 @@ def main(argv=None):
 
     # ---- the locked policies per B (fallbacks are fixed ResNet101 and add no arm)
     locked = [("job4 " + k, v) for k, v in lock1["locked"].items()] + [("job5 " + k, v) for k, v in lock2["locked"].items()]
+    grid_path = args.locks / "routers2_calibrate.json"
+    if grid_path.exists():   # every job-5 family's own calibration lock, also when the main lock did not select it
+        from hpc.a40_routers2 import family_own_locks
+        grid = json.loads(grid_path.read_text())["calibration"]["grid"]
+        fams = sorted({r["family"] for r in grid} - {"fixed"} - set(REMOVED_FAMILIES))
+        own = family_own_locks(grid, lock2["locked"], fams, BATCHES)
+        locked += [("job5 " + k, v) for k, v in own.items() if not v["selected"] and k not in lock2["locked"]]
+    else:
+        print("No routers2_calibrate.json in --locks: only the selected job-5 locks are served", flush=True)
     out.mkdir(parents=True)
 
     # ---- router ablation (A40-fitted heads and nets, nothing refitted): AUROC/Brier on test + PC latency
@@ -178,6 +187,8 @@ def main(argv=None):
                 continue
             if Lk["batch"] == b and not Lk["fallback"]:
                 nm = f"{key.split()[0]} {Lk['family']}: {Lk['policy']['name']}"
+                if not Lk.get("selected", True):
+                    nm += " [not selected" + ("" if Lk.get("within_budget", True) else "; outside 1 pp on cal") + "]"
                 arms.setdefault(nm, Lk["policy"]); keys_of.setdefault(nm, []).append(key)
         labs = {}
         for nm, pol in arms.items():

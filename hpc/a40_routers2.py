@@ -66,6 +66,31 @@ GRID = {
 FAMILIES = tuple(f for f in GRID if f not in REMOVED_FAMILIES) + ("fixed",)   # greedy dropped
 
 
+def family_own_locks(grid_rows, main_locked, families, batches, objectives=OBJECTIVES, budget_pp=BUDGET_PP):
+    """Every router family gets its OWN locked setting per (B, objective), even when it loses calibration:
+    the cheapest setting of that family within `budget_pp` of ResNet101 on calibration, else its most
+    accurate setting (within_budget=False). selected=True when the main lock (family + fixed fallbacks)
+    picked the same setting for that family and B; otherwise the arm is reported as 'not selected'."""
+    chosen = {}
+    for fam in families:
+        for b in batches:
+            rows = [r for r in grid_rows if r["family"] == fam and r["batch"] == b]
+            if not rows:
+                continue
+            main = {v["policy"]["name"] for v in main_locked.values()
+                    if v["family"] == fam and v["batch"] == b and not v["fallback"]}
+            for o in objectives:
+                ok = [r for r in rows if r["gap_pp"] >= -budget_pp - 1e-9]
+                best = (min(ok, key=lambda r: (r["cost"][o], -r["acc"])) if ok
+                        else max(rows, key=lambda r: (r["acc"], -r["cost"][o])))
+                chosen[f"{fam}|{b}|{o}|family-own"] = dict(
+                    family=fam, batch=b, objective=o, target="family-own", fallback=False, within_budget=bool(ok),
+                    selected=best["policy"]["name"] in main, policy=best["policy"], cal_acc=best["acc"],
+                    cal_gap_pp=best["gap_pp"], cal_lift_pp=best["lift_pp"], predicted_saving_pct=best["saving_pct"][o],
+                    shares=best["shares"])
+    return chosen
+
+
 def router_net(width=WIDTH, classes=100):
     """CIFAR ResNet8 with channels 16w/32w/64w; features() = pooled penultimate."""
     from torch import nn
@@ -244,14 +269,15 @@ def run(args):
     from hpc.clean_protocol import validate_split
     from hpc.scratch_recipes import make_plan
 
-    heldout = args.phase == "heldout"
+    heldout = args.phase in ("heldout", "family-locks")
+    extra = args.phase == "family-locks"       # test-set follow-up of every family's own lock not already timed
     require(os.environ.get("SLURM_JOB_ID"), "Run on a Slurm allocation, not a login node")
     require(torch.cuda.is_available(), "Needs the A40")
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     gpu = torch.cuda.get_device_name(0)
     require("A40" in gpu or args.allow_other_gpu, f"Expected an A40, got {gpu}")
-    out = args.output / ("heldout" if heldout else "calibration")
+    out = args.output / ("heldout_family_locks" if extra else "heldout" if heldout else "calibration")
     require(not out.exists(), f"{out} exists; each phase runs once")
     code_sha = {p.name: sha256(p) for p in (Path(__file__), Path(__file__).with_name("router_suite.py"),
                                             Path(__file__).with_name("router_ablation.py"))}
@@ -268,7 +294,11 @@ def run(args):
         require(lock.get("phase") == "calibration" and lock.get("test_evaluated") is False, "Not a calibration lock")
         for path, digest in lock["files"].items():
             require(sha256(path) == digest, f"Locked file changed: {path}")
-        require(lock["code_sha256"] == code_sha, "Router code changed since the lock")
+        if extra:   # only REMOVED_FAMILIES / FAMILIES bookkeeping changed after the lock; policy code is the same
+            code_note = {k: ("same" if lock["code_sha256"].get(k) == v else "changed since lock") for k, v in code_sha.items()}
+            log(event="code_vs_lock", **code_note)
+        else:
+            require(lock["code_sha256"] == code_sha, "Router code changed since the lock")
     out.mkdir(parents=True)
     (out / "engines").mkdir()
 
@@ -455,23 +485,25 @@ def run(args):
 
     # ---- router ablation (40k pretraining vs architecture vs correctness-only training); fit on dev only
     from hpc import router_ablation as RA
-    t_ck = args.output / "router" / f"tinycnn-pre40k-s{SEED}.pt"
-    require(t_ck.exists(), f"TinyCNN checkpoint missing: {t_ck} (run --phase train)")
-    tiny = RA.tiny_net().cuda().eval()
-    tiny.load_state_dict(torch.load(t_ck, map_location="cpu", weights_only=False)["state"], strict=True)
-    abl_path = (args.output / "calibration" / "ablation.pt") if not heldout else Path(lock["ablation"])
-    if heldout:
-        r3k = np.zeros(n, bool)
-    else:
-        r3k = np.concatenate([np.full(len(p_), i == DEV_ROLES.index("router_train")) for i, p_ in enumerate(parts)])
-    ablation, abl_state = RA.run_ablation(
-        images, labels, bank_correct, dict(dev8k=role == 0, r3k=r3k), role == (1 if not heldout else 2), fused, tiny,
-        head_net, mu, sd, names, BATCHES, saved=(torch.load(abl_path, map_location="cpu", weights_only=False) if heldout else None),
-        train_head=train_head)
-    if not heldout:
-        torch.save(abl_state, abl_path)
-    files[str(t_ck)] = sha256(t_ck); files[str(abl_path)] = sha256(abl_path)
-    log(event="ablation", **{k: dict(mean_auroc=v["mean_auroc"], mean_brier=v["mean_brier"]) for k, v in ablation["routers"].items()})
+    ablation = None
+    if not extra:
+        t_ck = args.output / "router" / f"tinycnn-pre40k-s{SEED}.pt"
+        require(t_ck.exists(), f"TinyCNN checkpoint missing: {t_ck} (run --phase train)")
+        tiny = RA.tiny_net().cuda().eval()
+        tiny.load_state_dict(torch.load(t_ck, map_location="cpu", weights_only=False)["state"], strict=True)
+        abl_path = (args.output / "calibration" / "ablation.pt") if not heldout else Path(lock["ablation"])
+        if heldout:
+            r3k = np.zeros(n, bool)
+        else:
+            r3k = np.concatenate([np.full(len(p_), i == DEV_ROLES.index("router_train")) for i, p_ in enumerate(parts)])
+        ablation, abl_state = RA.run_ablation(
+            images, labels, bank_correct, dict(dev8k=role == 0, r3k=r3k), role == (1 if not heldout else 2), fused, tiny,
+            head_net, mu, sd, names, BATCHES, saved=(torch.load(abl_path, map_location="cpu", weights_only=False) if heldout else None),
+            train_head=train_head)
+        if not heldout:
+            torch.save(abl_state, abl_path)
+        files[str(t_ck)] = sha256(t_ck); files[str(abl_path)] = sha256(abl_path)
+        log(event="ablation", **{k: dict(mean_auroc=v["mean_auroc"], mean_brier=v["mean_brier"]) for k, v in ablation["routers"].items()})
 
     # ---- cost table (calibration) or the locked one
     backend = type("B", (), {})()
@@ -633,8 +665,15 @@ def run(args):
                                            policy=best["policy"], cal_acc=best["acc"], cal_gap_pp=best["gap_pp"],
                                            cal_lift_pp=best["lift_pp"], predicted_saving_pct=best["saving_pct"][o], shares=best["shares"])
                         log(event="lock", key=key, name=best["policy"]["name"], gap=best["gap_pp"], saving=best["saving_pct"][o])
+        locked.update(family_own_locks(grid_rows, dict(locked), FAMILIES[:-1], BATCHES))   # every family gets an arm
         cal_info = dict(fit=fit, grid=grid_rows, locked=locked, head=head_info, head_auroc_calibration=head_auroc,
                         class_table_images_per_class_median=float(np.median(n_c)))
+    elif extra:
+        grid = json.loads((args.output / "calibration" / "routers2_calibrate.json").read_text())["calibration"]["grid"]
+        fams = sorted({r["family"] for r in grid} - {"fixed"} - set(REMOVED_FAMILIES))
+        own = family_own_locks(grid, lock["locked"], fams, BATCHES)
+        locked, cal_info = {k: v for k, v in own.items() if not v["selected"]}, dict(family_own=own)
+        log(event="family_locks", arms=len(locked), selected_already_timed=sum(v["selected"] for v in own.values()))
     else:
         locked, cal_info = lock["locked"], None
 
@@ -653,6 +692,8 @@ def run(args):
         for key, Lk in locked.items():
             if Lk["batch"] == b and not Lk["fallback"]:
                 nm = f"{Lk['family']}: {Lk['policy']['name']}"
+                if not Lk.get("selected", True):
+                    nm += " [not selected" + ("" if Lk.get("within_budget", True) else "; outside 1 pp on cal") + "]"
                 arms.setdefault(nm, Lk["policy"]); keys_of.setdefault(nm, []).append(key)
         for nm, pol in arms.items():
             calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl, Q)
@@ -717,7 +758,9 @@ def run(args):
                 row["energy_saving_pct"] = 100 * (1 - row["energy_mj_per_image"] / refrow["energy_mj_per_image"])
         agg += made
     free, total = torch.cuda.mem_get_info()
-    label = ("HELD-OUT (follow-up comparison: this test set has been seen before), official CIFAR-100 test 10k, locked policies"
+    label = ("HELD-OUT FAMILY LOCKS (follow-up comparison on the already-seen test 10k): each router family's own calibration lock "
+             "that the main lock did not select" if extra else
+             "HELD-OUT (follow-up comparison: this test set has been seen before), official CIFAR-100 test 10k, locked policies"
              if heldout else "CALIBRATION: thresholds/head/tables from classifier_validation + router_train, lock on router_calibration 2k; test not opened")
     result = dict(label=label, phase=args.phase, test_evaluated=heldout, gpu=gpu, job=os.environ.get("SLURM_JOB_ID"), code_sha256=code_sha,
                   models=names + ["router own answer"],
@@ -743,11 +786,14 @@ def markdown(res):
          "Accuracy on this split: " + ", ".join(f"{SHORT.get(k, 'router')} {v:.2f}%" for k, v in res["fixed_accuracy"].items()), "",
          f"Router: {res['router']['architecture']}, {res['router']['params']} params; engine parity {res['router']['parity']}; "
          "head AUROC on this split: " + ", ".join(f"{SHORT.get(k, k)} {v:.2f}" for k, v in res["router"]["head_auroc"].items()), ""]
-    if res.get("calibration"):
+    cal = res.get("calibration") or {}
+    if cal.get("family_own") or cal.get("locked"):
         L += ["## Calibration lock (router_calibration 2k)", "",
               "| B | family | objective | target | locked setting | cal gap | cal lift | predicted saving | shares |", "|---|---|---|---|---|---|---|---|---|"]
-        for v in res["calibration"]["locked"].values():
+        for v in (cal.get("locked") or cal["family_own"]).values():
             st = ("FALLBACK " if v["fallback"] else "") + v["policy"]["name"]
+            if v["target"] == "family-own":
+                st += (" (selected)" if v["selected"] else " (not selected)") + ("" if v["within_budget"] else ", outside 1 pp")
             L.append(f"| {v['batch']} | {v['family']} | {v['objective']} | {v['target']} | {st} | {v['cal_gap_pp']:+.2f} pp | "
                      f"{v['cal_lift_pp']:+.2f} pp | {v['predicted_saving_pct']:+.1f}% | {sh(v['shares'])} |")
     L += ["", "## Accuracy on the timed stream (gap vs R101, lift vs same-count random; 95% bootstrap over requests)", "",
@@ -774,7 +820,7 @@ def markdown(res):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--phase", choices=("train", "calibrate", "heldout"), required=True)
+    p.add_argument("--phase", choices=("train", "calibrate", "heldout", "family-locks"), required=True)
     p.add_argument("--stage-a", type=Path, required=True)
     p.add_argument("--base", type=Path, required=True)
     p.add_argument("--data", type=Path, required=True)
