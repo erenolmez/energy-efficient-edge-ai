@@ -18,6 +18,9 @@ Families (all from hpc/a40_cascades.py plus the overnight PC routers):
                 B1 cost) with P(option) >= P(ResNet101) - margin; one sub-batch per chosen model
   class-strength the same choice from a table T[router-predicted class, option] built on development
   chain3        R18 first; conf < t1 -> MNv3-L sub-batch; of those, MNv3-L conf < t2 -> ResNet101
+  head-batch    r8w2 head summed over the request: the WHOLE request goes to the cheapest option with
+                sum P(option) >= sum P(ResNet101) - margin * B (one model per request, no per-image
+                split; the low-overhead batch-level router)
 """
 from __future__ import annotations
 
@@ -26,6 +29,7 @@ import time
 import numpy as np
 
 OWN = 8
+BATCH_LEVEL = ("fixed", "batch-rerun", "head-batch")   # one decision per request: random control across the stream
 MODEL_FIRST = ("cascade", "batch-rerun", "two-threshold", "jump-class", "chain3")
 
 
@@ -42,7 +46,7 @@ def first_of(pol, mnl):
         return "r8"
     if fam == "greedy":
         return pol.get("router", "r8w2")
-    if fam in ("head-8way", "class-strength"):
+    if fam in ("head-8way", "class-strength", "head-batch"):
         return "r8w2"
     return int(pol.get("first", mnl))
 
@@ -50,6 +54,13 @@ def first_of(pol, mnl):
 def option_choice(P, order, ref, margin):
     """P: b x 9 (bank 0..7, own 8). First option in cost `order` with P >= P[ref] - margin."""
     ok = P[:, order] >= P[:, [ref]] - margin - 1e-9
+    return np.asarray(order)[ok.argmax(1)]
+
+
+def good_enough_choice(T, order, margin):
+    """Per class c: the first model in cost `order` with T[c, j] >= max_j T[c, j] - margin."""
+    best = T[:, order].max(1, keepdims=True)
+    ok = T[:, order] >= best - margin - 1e-12
     return np.asarray(order)[ok.argmax(1)]
 
 
@@ -95,6 +106,13 @@ def decide2(pol, L, ref, mnl):
         if sel.any():
             groups[int(pol["mid"])] = np.flatnonzero(sel)
         esc2 = (int(pol["mid"]), float(pol["t2"]))
+    elif fam == "head-batch":
+        S = np.asarray(L["P"], float).sum(0)
+        o = next(int(j) for j in pol["order"] if S[j] >= S[ref] - pol["margin"] * b - 1e-9)
+        if o == ref:
+            direct[:] = True
+        elif o != OWN:
+            groups[o] = np.arange(b)
     elif fam in ("head-8way", "class-strength"):
         if fam == "head-8way":
             ch = option_choice(np.asarray(L["P"], float), pol["order"], ref, pol["margin"])

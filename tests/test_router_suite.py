@@ -60,6 +60,26 @@ class RouterSuiteTests(unittest.TestCase):
         _, lab = S.simulate2(pol, np.array([[0, 1]]), preds, confs, P, 3, 5)
         np.testing.assert_array_equal(lab[0], [0, S.OWN])
 
+    def test_head_batch_one_model_per_request(self):
+        order = [S.OWN, 4, 5, 0, 3]
+        P = np.zeros((8, 9)); P[:, 3] = 0.9; P[:, 5] = 0.88; P[:, 4] = 0.5; P[:, S.OWN] = 0.6
+        conf = np.zeros(8)
+        L = dict(conf=conf, pred=np.zeros(8, int), P=P)
+        g, d, v, e = S.decide2(dict(family="head-batch", margin=0.05, order=order), L, 3, 5)
+        self.assertEqual(list(g), [5]); np.testing.assert_array_equal(g[5], np.arange(8)); self.assertFalse(d.any())
+        g, d, _, _ = S.decide2(dict(family="head-batch", margin=0.0, order=order), L, 3, 5)
+        self.assertEqual(g, {}); self.assertTrue(d.all())
+        g, d, _, _ = S.decide2(dict(family="head-batch", margin=0.5, order=order), L, 3, 5)
+        self.assertEqual(g, {}); self.assertFalse(d.any())          # own answer for the whole request
+        self.assertIn("head-batch", S.BATCH_LEVEL)
+
+    def test_good_enough_choice(self):
+        T = np.array([[0.50, 0.70, 0.72, 0.80], [0.90, 0.60, 0.95, 0.96]])
+        order = [0, 1, 2, 3]
+        np.testing.assert_array_equal(S.good_enough_choice(T, order, 0.0), [3, 3])
+        np.testing.assert_array_equal(S.good_enough_choice(T, order, 0.02), [3, 2])
+        np.testing.assert_array_equal(S.good_enough_choice(T, order, 0.10), [1, 0])
+
 
 if __name__ == "__main__":
     unittest.main()
