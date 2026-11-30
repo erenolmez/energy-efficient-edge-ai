@@ -7,11 +7,11 @@
 #SBATCH --mem=48G
 #SBATCH --time=12:00:00
 # Complementary-experts study (hpc/cx_*.py). One step per job:
-#   sbatch ... hpc/cx.sbatch dump                     bank logits + MNv3-L features (dev/cal and test, separate files)
+#   sbatch ... hpc/cx.sbatch dump                     bank logits + MNv3-L features (dev/cal and test, separate files) + groups.json
 #   sbatch ... hpc/cx.sbatch groups                   class groups for design 2 (dev only; CPU is enough)
 #   sbatch ... hpc/cx.sbatch train moe|groups|dense   shared-trunk system, then its dev/cal/test outputs
-#   sbatch ... hpc/cx.sbatch calibrate                fit on dev, lock on cal (CPU is enough)
-#   sbatch ... hpc/cx.sbatch heldout                  test 10k once against the lock (CPU is enough)
+#   sbatch ... hpc/cx.sbatch calibrate [bankonly]     fit on dev, lock on cal; bankonly = fusion/featroute only, in cx_v1/bank_only
+#   sbatch ... hpc/cx.sbatch heldout [bankonly]       test 10k once against that lock
 # Partition, GPU or CPU are chosen on the sbatch command line. Finished steps are skipped.
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through the scheduler}"
@@ -36,7 +36,8 @@ case "$STEP" in
   dump)
     if [[ -f "$OUT/dump.json" ]]; then echo "dump done: $OUT"; exit 0; fi
     rm -f "$OUT"/bank_*.npz*
-    "${PY[@]}" hpc.cx_dump --base "$BASE" --data "$DATA" --output "$OUT" ;;
+    "${PY[@]}" hpc.cx_dump --base "$BASE" --data "$DATA" --output "$OUT"
+    [[ -f "$OUT/groups.json" ]] || "${PY[@]}" hpc.cx_offline --phase groups --bank "$OUT" --output "$OUT" ;;
   groups)
     if [[ -f "$OUT/groups.json" ]]; then echo "groups done"; cat "$OUT/groups.json" | head -c 400; exit 0; fi
     "${PY[@]}" hpc.cx_offline --phase groups --bank "$OUT" --output "$OUT" ;;
@@ -45,17 +46,21 @@ case "$STEP" in
     NAME="${MODE}$([[ $MODE == dense ]] && echo 1 || echo 4)-s42"
     SD="$OUT/systems/$NAME"
     EXTRA=(); [[ "$MODE" == groups ]] && EXTRA=(--groups "$OUT/groups.json")
-    "${PY[@]}" hpc.cx_train --phase train --mode "$MODE" --base "$BASE" --data "$DATA" --output "$SD" "${EXTRA[@]}"
+    "${PY[@]}" hpc.cx_train --phase train --mode "$MODE" --base "$BASE" --data "$DATA" --output "$SD" ${EXTRA[@]+"${EXTRA[@]}"}
     if grep -q '"status": "complete"' "$SD/train.json"; then
       "${PY[@]}" hpc.cx_train --phase dump --mode "$MODE" --base "$BASE" --data "$DATA" --output "$SD"
     else
       echo "Training paused (signal or time); resubmit the same command to resume from $SD/latest.pt"
     fi ;;
   calibrate|heldout)
-    SYS=()
-    for d in "$OUT"/systems/*/; do [[ -f "$d/system_devcal.npz" ]] && SYS+=(--system "$(basename "$d")=${d%/}"); done
-    echo "systems: ${SYS[*]:-none}"
-    "${PY[@]}" hpc.cx_offline --phase "$STEP" --bank "$OUT" --stage-a "$STAGE_A" --output "$OUT" "${SYS[@]}" ;;
+    SYS=(); LOCK="$OUT"
+    if [[ "${2:-}" == bankonly ]]; then
+      LOCK="$OUT/bank_only"        # early lock: fusion + feature routing only (no trained systems)
+    else
+      for d in "$OUT"/systems/*/; do [[ -f "$d/system_devcal.npz" ]] && SYS+=(--system "$(basename "$d")=${d%/}"); done
+    fi
+    echo "lock dir: $LOCK  systems: ${SYS[*]:-none}"
+    "${PY[@]}" hpc.cx_offline --phase "$STEP" --bank "$OUT" --stage-a "$STAGE_A" --output "$LOCK" ${SYS[@]+"${SYS[@]}"} ;;
   *) echo "Unknown step $STEP" >&2; exit 1 ;;
 esac
 date -u
