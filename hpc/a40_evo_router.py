@@ -18,6 +18,11 @@ candidate within 1 pp of ResNet101 on the same calibration requests, fixed class
 fallback is explicit and reported as such); held-out = official CIFAR-100 test 10k, once, with the lock
 (a follow-up comparison: this test set has been seen before).
 
+PERTINENCE-faithful variant (family pertinence-ga): a GA over loss genes (cost weight, accuracy-shortfall
+penalty, allowance, temperature, L2, batch weighting scheme) as in PERTINENCE Fig. 5; each individual trains
+the same FC head by gradient descent on classifier_validation requests; fitness = (measured relative A40
+cost, accuracy gap vs ResNet101) on router_train requests; the Pareto front goes to the calibration lock.
+
 Costs: measured on this A40 in the calibration job (never the RTX 2060 numbers): per batch size, fixed
 classifier j end to end, and "router + classifier j" end to end (router engine, pooled decision, host
 sync, then classifier j). Evolution and the lock use these. All eight bank engines stay resident (stage
@@ -46,7 +51,7 @@ from hpc import evo_search as ES
 ALGOS = ("cmaes", "ga")
 STATS = ("mean", "meanstd")
 ALLOWANCES = (0.0, 0.25, 0.5, 0.75, 1.0)
-FAMILIES = tuple(f"evo-{a}" for a in ALGOS)
+FAMILIES = tuple(f"evo-{a}" for a in ALGOS) + ("pertinence-ga",)
 ROUTER_CKPT = "resnet8w2-s42.pt"
 COMPARE_FAMILIES = ("head-batch", "class-batch")
 
@@ -331,85 +336,9 @@ def run(args):
 
     # ---- evolution (development) and lock (calibration)
     if not heldout:
-        dev_idx, cal_idx = np.flatnonzero(role == 0), np.flatnonzero(role == 1)
-        pca_mean = feats[dev_idx].mean(0)
-        ev, vec = np.linalg.eigh(np.cov((feats[dev_idx] - pca_mean).T))
-        P = vec[:, ::-1][:, :k].T                                     # k x 128
-        z = (feats - pca_mean) @ P.T
-        log(event="pca", k=k, explained=float(ev[::-1][:k].sum() / ev.sum()))
-        rng = np.random.default_rng(args.seed)
-        cands, search_log = {}, []
-        t0 = time.time()
-        for b in BATCHES:
-            bt = dev_idx[ES.training_requests(len(dev_idx), b, rng)]
-            A = ES.batch_accuracy(correct, bt)
-            for stat in STATS:
-                if b == 1 and stat == "meanstd":
-                    continue                                          # std of one image is 0: same as mean
-                Sr = ES.pool(z, bt, stat)
-                mu_s, sd_s = Sr.mean(0), np.maximum(Sr.std(0), 1e-6)
-                S = (Sr - mu_s) / sd_s
-                for o in OBJECTIVES:
-                    cost = np.array([evo_cost(j, b, o) for j in range(8)]) / fixed_cost(ref, b, o)
-                    for allow in ALLOWANCES:
-                        prob = ES.Problem(S, A, cost, ref, allow, device="cuda")
-                        x0 = ES.init_genome(8, S.shape[1], ref)
-                        for algo in ALGOS:
-                            seed = int(rng.integers(1 << 31))
-                            if algo == "cmaes":
-                                th, fbest, hist = ES.cmaes(lambda X: prob.evaluate(X)[0], x0, args.sigma, args.generations,
-                                                           popsize=args.popsize, seed=seed)
-                            else:
-                                th, fbest, hist = ES.ga(lambda X: prob.evaluate(X)[0], x0, args.sigma, args.generations // 2,
-                                                        popsize=2 * args.popsize, seed=seed)
-                            _, gap, rc = prob.evaluate(th[None])
-                            W, bb = ES.split_genome(th, 8, S.shape[1])
-                            pol = dict(family=f"evo-{algo}", batch=b, objective=o, stat=stat, allowance_pp=allow,
-                                       pca_mean=pca_mean.tolist(), pca=P.tolist(), mu=mu_s.tolist(), sd=sd_s.tolist(),
-                                       W=W.tolist(), b=bb.tolist(), seed=seed,
-                                       name=f"{algo} {stat} allow={allow}")
-                            sh = prob.shares(th)
-                            row = dict(batch=b, objective=o, family=pol["family"], stat=stat, allowance_pp=allow,
-                                       dev_fitness=float(fbest), dev_gap_pp=float(gap[0]), dev_rel_cost=float(rc[0]),
-                                       dev_shares=sh.tolist(), history=[float(v) for v in hist[::max(1, len(hist) // 20)]])
-                            search_log.append(row)
-                            cands.setdefault((b, o, pol["family"]), []).append(pol)
-                            log(event="evolve", seconds=round(time.time() - t0, 1),
-                                **{kk: v for kk, v in row.items() if kk not in ("history", "dev_shares")},
-                                shares={short(nm): round(float(s_), 3) for nm, s_ in zip(names, sh) if s_ >= 0.005})
-        # lock: per batch size, objective and algorithm; candidates evaluated on the same calibration requests
-        crng = np.random.default_rng(args.seed + 11)
-        grid, locked = [], {}
-        for b in BATCHES:
-            bt = np.concatenate([cal_idx[make_stream(len(cal_idx), b, crng)[0]] for _ in range(1 if b == 1 else args.draws)])
-            A = ES.batch_accuracy(correct, bt)
-            ref_acc = 100 * float(A[:, ref].mean())
-            fixed_rows = [dict(family="fixed", policy=dict(family="fixed", model=j, name=f"fixed {names[j]}"),
-                               acc=100 * float(A[:, j].mean()), cost={o: fixed_cost(j, b, o) for o in OBJECTIVES},
-                               shares=np.eye(8)[j].tolist()) for j in range(8)]
-            for o in OBJECTIVES:
-                for fam in FAMILIES:
-                    rows = []
-                    for pol in cands[(b, o, fam)]:
-                        ch = ES.policy_choice(pol, feats, bt)
-                        c_ = np.array([evo_cost(j, b, oo) for oo in OBJECTIVES for j in range(8)]).reshape(len(OBJECTIVES), 8)
-                        rows.append(dict(family=fam, policy=pol, acc=100 * float(A[np.arange(len(bt)), ch].mean()),
-                                         cost={oo: float(c_[q][ch].mean()) for q, oo in enumerate(OBJECTIVES)},
-                                         shares=(np.bincount(ch, minlength=8) / len(ch)).tolist()))
-                    for r in rows + fixed_rows:
-                        g = dict(batch=b, objective=o, family=r["family"], name=r["policy"]["name"], acc=r["acc"],
-                                 gap_pp=r["acc"] - ref_acc, saving_pct=100 * (1 - r["cost"][o] / fixed_cost(ref, b, o)),
-                                 shares=r["shares"], lock_family=fam)
-                        grid.append(g)
-                    best = lock_choice(rows + fixed_rows, ref_acc, o, BUDGET_PP) or fixed_rows[ref]
-                    key = f"{fam}|{b}|{o}"
-                    locked[key] = dict(family=fam, batch=b, objective=o, fallback=best["family"] == "fixed",
-                                       policy=best["policy"], cal_acc=best["acc"], cal_gap_pp=best["acc"] - ref_acc,
-                                       predicted_saving_pct=100 * (1 - best["cost"][o] / fixed_cost(ref, b, o)),
-                                       shares=best["shares"])
-                    log(event="lock", key=key, fallback=locked[key]["fallback"], name=best["policy"]["name"],
-                        gap=locked[key]["cal_gap_pp"], saving=locked[key]["predicted_saving_pct"])
-        cal_info = dict(search=search_log, grid=grid, pca_k=k)
+        cal_idx = np.flatnonzero(role == 1)
+        locked, cal_info, P, pca_mean = search_and_lock(feats, correct, role, (len(parts[0]), len(parts[1])), table, names, ref, k, args,
+                                                        device="cuda")
         result = dict(label="CALIBRATION: evolution on development (classifier_validation + router_train), lock on "
                             "router_calibration 2k; test not opened", phase="calibrate", test_evaluated=False, gpu=gpu,
                       job=os.environ.get("SLURM_JOB_ID"), code_sha256=code_sha, models=names, parity=parity,
@@ -522,6 +451,143 @@ def run(args):
     print(markdown_heldout(result), flush=True)
 
 
+def search_and_lock(feats, correct, role, part_sizes, table, names, ref, k, args, device=None):
+    """Evolution (CMA-ES, GA, PERTINENCE-style GA) on development requests and the lock on calibration requests.
+    Pure numpy apart from the optional torch fitness device; no test images."""
+    oi = lambda o: 0 if o == "latency" else 1
+    fixed_cost = lambda j, b, o: table["fixed"][str(j)][str(b)][oi(o)]
+    evo_cost = lambda j, b, o: table["evo"][str(j)][str(b)][oi(o)]
+    if device is not None:                                            # check the torch fitness path against numpy once
+        try:
+            r_ = np.random.default_rng(1)
+            S_, A_ = r_.standard_normal((64, 5)), r_.random((64, 8))
+            th_ = r_.standard_normal((6, 8 * 6))
+            a_ = ES.Problem(S_, A_, np.linspace(0.1, 1, 8), ref, 0.5).evaluate(th_)
+            b_ = ES.Problem(S_, A_, np.linspace(0.1, 1, 8), ref, 0.5, device=device).evaluate(th_)
+            require(all(np.allclose(x, y, atol=1e-4) for x, y in zip(a_, b_)), "torch fitness differs from numpy")
+        except Exception as exc:                                      # numpy is slower but exact
+            log(event="fitness_device_fallback", error=repr(exc)); device = None
+    if True:
+        dev_idx, cal_idx = np.flatnonzero(role == 0), np.flatnonzero(role == 1)
+        n_cv = part_sizes[0]                                          # classifier_validation first, then router_train
+        head_idx, fit_idx = dev_idx[dev_idx < n_cv], dev_idx[dev_idx >= n_cv]
+        require(len(head_idx) == part_sizes[0] and len(fit_idx) == part_sizes[1], "Development role split mismatch")
+        pca_mean = feats[dev_idx].mean(0)
+        ev, vec = np.linalg.eigh(np.cov((feats[dev_idx] - pca_mean).T))
+        P = vec[:, ::-1][:, :k].T                                     # k x 128
+        z = (feats - pca_mean) @ P.T
+        log(event="pca", k=k, explained=float(ev[::-1][:k].sum() / ev.sum()))
+        rng = np.random.default_rng(args.seed)
+        cands, search_log = {}, []
+        t0 = time.time()
+        for b in BATCHES:
+            bt = dev_idx[ES.training_requests(len(dev_idx), b, rng)]
+            A = ES.batch_accuracy(correct, bt)
+            for stat in STATS:
+                if b == 1 and stat == "meanstd":
+                    continue                                          # std of one image is 0: same as mean
+                Sr = ES.pool(z, bt, stat)
+                mu_s, sd_s = Sr.mean(0), np.maximum(Sr.std(0), 1e-6)
+                S = (Sr - mu_s) / sd_s
+                for o in OBJECTIVES:
+                    cost = np.array([evo_cost(j, b, o) for j in range(8)]) / fixed_cost(ref, b, o)
+                    for allow in ALLOWANCES:
+                        prob = ES.Problem(S, A, cost, ref, allow, device=device)
+                        x0 = ES.init_genome(8, S.shape[1], ref)
+                        for algo in ALGOS:
+                            seed = int(rng.integers(1 << 31))
+                            if algo == "cmaes":
+                                th, fbest, hist = ES.cmaes(lambda X: prob.evaluate(X)[0], x0, args.sigma, args.generations,
+                                                           popsize=args.popsize, seed=seed)
+                            else:
+                                th, fbest, hist = ES.ga(lambda X: prob.evaluate(X)[0], x0, args.sigma, args.generations // 2,
+                                                        popsize=2 * args.popsize, seed=seed)
+                            _, gap, rc = prob.evaluate(th[None])
+                            W, bb = ES.split_genome(th, 8, S.shape[1])
+                            pol = dict(family=f"evo-{algo}", batch=b, objective=o, stat=stat, allowance_pp=allow,
+                                       pca_mean=pca_mean.tolist(), pca=P.tolist(), mu=mu_s.tolist(), sd=sd_s.tolist(),
+                                       W=W.tolist(), b=bb.tolist(), seed=seed,
+                                       name=f"{algo} {stat} allow={allow}")
+                            sh = prob.shares(th)
+                            row = dict(batch=b, objective=o, family=pol["family"], stat=stat, allowance_pp=allow,
+                                       dev_fitness=float(fbest), dev_gap_pp=float(gap[0]), dev_rel_cost=float(rc[0]),
+                                       dev_shares=sh.tolist(), history=[float(v) for v in hist[::max(1, len(hist) // 20)]])
+                            search_log.append(row)
+                            cands.setdefault((b, o, pol["family"]), []).append(pol)
+                            log(event="evolve", seconds=round(time.time() - t0, 1),
+                                **{kk: v for kk, v in row.items() if kk not in ("history", "dev_shares")},
+                                shares={short(nm): round(float(s_), 3) for nm, s_ in zip(names, sh) if s_ >= 0.005})
+        # PERTINENCE-style: GA over loss genes, FC head by gradient descent on classifier_validation requests,
+        # fitness (measured relative cost, accuracy gap) on router_train requests, Pareto front kept
+        pga_log = []
+        for b in BATCHES:
+            bt_h = head_idx[ES.training_requests(len(head_idx), b, rng, target_batches=args.pga_batches)]
+            bt_f = fit_idx[ES.training_requests(len(fit_idx), b, rng, target_batches=args.pga_batches)]
+            A_h, A_f = ES.batch_accuracy(correct, bt_h), ES.batch_accuracy(correct, bt_f)
+            for stat in STATS:
+                if b == 1 and stat == "meanstd":
+                    continue
+                Sr = ES.pool(z, bt_h, stat)
+                mu_s, sd_s = Sr.mean(0), np.maximum(Sr.std(0), 1e-6)
+                S_h, S_f = (Sr - mu_s) / sd_s, (ES.pool(z, bt_f, stat) - mu_s) / sd_s
+                for o in OBJECTIVES:
+                    cost = np.array([evo_cost(j, b, o) for j in range(8)]) / fixed_cost(ref, b, o)
+                    archive, front = ES.pertinence_ga(S_h, A_h, S_f, A_f, cost, ref, popsize=args.pga_pop,
+                                                      generations=args.pga_generations, steps=args.pga_steps,
+                                                      seed=int(rng.integers(1 << 31)))
+                    seen = set()
+                    for i in sorted(front, key=lambda i: archive[i]["rel_cost"]):
+                        a_ = archive[i]
+                        key_ = (round(a_["rel_cost"], 4), round(a_["gap_pp"], 3))
+                        if key_ in seen:
+                            continue
+                        seen.add(key_)
+                        W, bb = ES.split_genome(a_["theta"], 8, S_h.shape[1])
+                        pol = dict(family="pertinence-ga", batch=b, objective=o, stat=stat, genes=a_["genes"],
+                                   pca_mean=pca_mean.tolist(), pca=P.tolist(), mu=mu_s.tolist(), sd=sd_s.tolist(),
+                                   W=W.tolist(), b=bb.tolist(), name=f"pga {stat} front#{len(seen)}")
+                        cands.setdefault((b, o, "pertinence-ga"), []).append(pol)
+                    pga_log.append(dict(batch=b, objective=o, stat=stat, evaluated=len(archive),
+                                        archive=[dict(genes=a_["genes"], rel_cost=a_["rel_cost"], gap_pp=a_["gap_pp"])
+                                                 for a_ in archive],
+                                        front=[dict(rel_cost=archive[i]["rel_cost"], gap_pp=archive[i]["gap_pp"]) for i in front]))
+                    log(event="pertinence", seconds=round(time.time() - t0, 1), batch=b, objective=o, stat=stat,
+                        front=sorted((round(archive[i]["rel_cost"], 3), round(archive[i]["gap_pp"], 2)) for i in front))
+        # lock: per batch size, objective and algorithm; candidates evaluated on the same calibration requests
+        crng = np.random.default_rng(args.seed + 11)
+        grid, locked = [], {}
+        for b in BATCHES:
+            bt = np.concatenate([cal_idx[make_stream(len(cal_idx), b, crng)[0]] for _ in range(1 if b == 1 else args.draws)])
+            A = ES.batch_accuracy(correct, bt)
+            ref_acc = 100 * float(A[:, ref].mean())
+            fixed_rows = [dict(family="fixed", policy=dict(family="fixed", model=j, name=f"fixed {names[j]}"),
+                               acc=100 * float(A[:, j].mean()), cost={o: fixed_cost(j, b, o) for o in OBJECTIVES},
+                               shares=np.eye(8)[j].tolist()) for j in range(8)]
+            for o in OBJECTIVES:
+                for fam in FAMILIES:
+                    rows = []
+                    for pol in cands[(b, o, fam)]:
+                        ch = ES.policy_choice(pol, feats, bt)
+                        c_ = np.array([evo_cost(j, b, oo) for oo in OBJECTIVES for j in range(8)]).reshape(len(OBJECTIVES), 8)
+                        rows.append(dict(family=fam, policy=pol, acc=100 * float(A[np.arange(len(bt)), ch].mean()),
+                                         cost={oo: float(c_[q][ch].mean()) for q, oo in enumerate(OBJECTIVES)},
+                                         shares=(np.bincount(ch, minlength=8) / len(ch)).tolist()))
+                    for r in rows + fixed_rows:
+                        g = dict(batch=b, objective=o, family=r["family"], name=r["policy"]["name"], acc=r["acc"],
+                                 gap_pp=r["acc"] - ref_acc, saving_pct=100 * (1 - r["cost"][o] / fixed_cost(ref, b, o)),
+                                 shares=r["shares"], lock_family=fam)
+                        grid.append(g)
+                    best = lock_choice(rows + fixed_rows, ref_acc, o, BUDGET_PP) or fixed_rows[ref]
+                    key = f"{fam}|{b}|{o}"
+                    locked[key] = dict(family=fam, batch=b, objective=o, fallback=best["family"] == "fixed",
+                                       policy=best["policy"], cal_acc=best["acc"], cal_gap_pp=best["acc"] - ref_acc,
+                                       predicted_saving_pct=100 * (1 - best["cost"][o] / fixed_cost(ref, b, o)),
+                                       shares=best["shares"])
+                    log(event="lock", key=key, fallback=locked[key]["fallback"], name=best["policy"]["name"],
+                        gap=locked[key]["cal_gap_pp"], saving=locked[key]["predicted_saving_pct"])
+        cal_info = dict(search=search_log, pertinence=pga_log, grid=grid, pca_k=k)
+    return locked, cal_info, P, pca_mean
+
 def job5_comparison(path):
     """Head-batch and class-batch rows of the job 5 held-out run (its own fixed ResNet101 is the reference)."""
     path = Path(path)
@@ -571,6 +637,20 @@ def markdown_cal(res):
         g = cal.get((s["batch"], s["objective"], nm), {})
         L.append(f"| {s['batch']} | {s['objective']} | {s['family']} | {s['stat']} | {s['allowance_pp']} | {s['dev_gap_pp']:+.2f} | "
                  f"{s['dev_rel_cost']:.3f} | {g.get('gap_pp', float('nan')):+.2f} | {g.get('saving_pct', float('nan')):+.1f}% |")
+    L += ["", "## PERTINENCE-style GA (loss genes -> FC head by gradient descent): Pareto front on router_train, "
+              "then calibration", "",
+          "| B | objective | stat | trained heads | front (rel. cost, dev gap pp) | front on calibration (gap, saving) |",
+          "|---|---|---|---|---|---|"]
+    calp = {}
+    for g in res["calibration"]["grid"]:
+        if g["family"] == "pertinence-ga":
+            calp.setdefault((g["batch"], g["objective"], g["name"].split()[1]), []).append(g)
+    for r in res["calibration"].get("pertinence", []):
+        fr = sorted((f["rel_cost"], f["gap_pp"]) for f in r["front"])
+        cp = sorted(calp.get((r["batch"], r["objective"], r["stat"]), []), key=lambda g: -g["saving_pct"])
+        L.append(f"| {r['batch']} | {r['objective']} | {r['stat']} | {r['evaluated']} | "
+                 + ", ".join(f"({c:.2f}, {g:+.1f})" for c, g in fr[:8]) + " | "
+                 + ", ".join(f"({g['gap_pp']:+.2f}, {g['saving_pct']:+.0f}%)" for g in cp[:8]) + " |")
     return "\n".join(L)
 
 
@@ -635,6 +715,10 @@ def main(argv=None):
     p.add_argument("--generations", type=int, default=300)
     p.add_argument("--popsize", type=int, default=32)
     p.add_argument("--sigma", type=float, default=0.5)
+    p.add_argument("--pga-pop", type=int, default=12)
+    p.add_argument("--pga-generations", type=int, default=8)
+    p.add_argument("--pga-steps", type=int, default=200)
+    p.add_argument("--pga-batches", type=int, default=6000)
     p.add_argument("--draws", type=int, default=30)
     p.add_argument("--boot", type=int, default=1000)
     p.add_argument("--repeats", type=int, default=3)

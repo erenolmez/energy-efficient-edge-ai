@@ -187,3 +187,119 @@ def policy_choice(pol, feats, bt):
     z = (feats - np.asarray(pol["pca_mean"])) @ np.asarray(pol["pca"]).T
     s = (pool(z, bt, pol["stat"]) - np.asarray(pol["mu"])) / np.asarray(pol["sd"])
     return (s @ np.asarray(pol["W"]).T + np.asarray(pol["b"])).argmax(1)
+
+
+# ------------------------------------------------------------------ PERTINENCE-style: GA over the loss, FC by gradient descent
+#
+# PERTINENCE (Fig. 5) evolves loss weighting schemes and penalties; the FC layer on the frozen feature extractor
+# is trained by gradient descent with that loss; fitness is (accuracy, cost) on a validation split and the
+# non-dominated solutions form a Pareto front. Here the cost is the measured A40 cost per batch size, the
+# decision is one classifier per request, and the weighting schemes are batch-level analogues (not the
+# paper's exact INS/ENS/ISNS definitions):
+#   0 uniform         every request counts the same
+#   1 hard-weighted   requests where the cheapest classifier is far below ResNet101 count more (protect accuracy)
+#   2 easy-weighted   requests where some cheaper classifier matches ResNet101 count more (find savings)
+# Genes: log10 cost weight, log10 accuracy-shortfall penalty, allowance (pp), log10 softmax temperature,
+# log10 L2, scheme, log10 scheme strength.
+
+GENE_LO = np.array([-2.0, -1.0, 0.0, -1.0, -5.0, 0.0, -1.0])
+GENE_HI = np.array([1.0, 2.0, 1.0, 0.5, -1.0, 2.999, 1.0])
+
+
+def random_genes(rng, k):
+    return GENE_LO + (GENE_HI - GENE_LO) * rng.random((k, len(GENE_LO)))
+
+
+def request_weights(A, cost, ref, scheme, strength):
+    if scheme == 0:
+        return np.ones(len(A))
+    cheaper = np.asarray(cost) < cost[ref] - 1e-12
+    if scheme == 1:
+        return 1 + strength * np.maximum(0.0, A[:, ref] - A[:, cheaper].min(1)) * 10
+    return 1 + strength * (A[:, cheaper] >= A[:, [ref]] - 1e-12).any(1)
+
+
+def train_head(S, A, cost, ref, genes, steps=300, lr=0.05, seed=0):
+    """FC layer (m x d + m) trained by Adam on a differentiable batch loss:
+    p = softmax((W s + b) / T) per request; loss = mean_w[ sum_j p_j (c * cost_j - A_j) ]
+    + pen * relu(ref_acc - E[acc] - allow) + l2 |W|^2, with E[acc] the weighted expected accuracy in pp.
+    Returns the genome (same layout as the evolved policies; argmax is invariant to T)."""
+    c_w, pen, allow, T, l2 = 10 ** genes[0], 10 ** genes[1], genes[2], 10 ** genes[3], 10 ** genes[4]
+    scheme, strength = int(genes[5]), 10 ** genes[6]
+    n, d = S.shape
+    m = A.shape[1]
+    w = request_weights(A, cost, ref, scheme, strength); w = w / w.sum()
+    G = c_w * np.asarray(cost)[None] - A                            # per-request per-classifier loss
+    ref_acc = float(A[:, ref].mean())
+    rng = np.random.default_rng(seed)
+    W = 0.01 * rng.standard_normal((m, d)); b = np.zeros(m); b[ref] = 1.0
+    mW, vW, mb, vb = 0 * W, 0 * W, 0 * b, 0 * b
+    for t in range(1, steps + 1):
+        z = (S @ W.T + b) / T
+        z -= z.max(1, keepdims=True)
+        p = np.exp(z); p /= p.sum(1, keepdims=True)
+        eacc = float((w[:, None] * p * A).sum())                      # weighted expected accuracy (0..1)
+        short = 100 * (ref_acc - eacc) - allow
+        g = G - (pen * 100 * A if short > 0 else 0)                   # d loss / d p (per request, before weights)
+        gz = w[:, None] * p * (g - (p * g).sum(1, keepdims=True)) / T
+        gW, gb = gz.T @ S + 2 * l2 * W, gz.sum(0)
+        for P_, g_, m_, v_ in ((W, gW, mW, vW), (b, gb, mb, vb)):
+            m_ *= 0.9; m_ += 0.1 * g_; v_ *= 0.999; v_ += 0.001 * g_ ** 2
+            P_ -= lr * (m_ / (1 - 0.9 ** t)) / (np.sqrt(v_ / (1 - 0.999 ** t)) + 1e-8)
+    return np.concatenate([W.ravel(), b])
+
+
+def nondominated(cost, gap):
+    """Indices of the Pareto front: minimize cost, maximize gap."""
+    cost, gap = np.asarray(cost), np.asarray(gap)
+    keep = []
+    for i in range(len(cost)):
+        dom = (cost <= cost[i]) & (gap >= gap[i]) & ((cost < cost[i]) | (gap > gap[i]))
+        if not dom.any():
+            keep.append(i)
+    return keep
+
+
+def pareto_rank(cost, gap):
+    rank = np.full(len(cost), -1)
+    left = np.arange(len(cost)); r = 0
+    while len(left):
+        f = left[nondominated(np.asarray(cost)[left], np.asarray(gap)[left])]
+        rank[f] = r; left = np.setdiff1d(left, f); r += 1
+    return rank
+
+
+def pertinence_ga(S_train, A_train, S_fit, A_fit, cost, ref, popsize=12, generations=8, steps=300, seed=0):
+    """GA over loss genes; each individual trains the FC head on (S_train, A_train) and is scored on the
+    separate fitness requests (S_fit, A_fit): (relative cost, accuracy gap vs ResNet101 in pp). Selection by
+    Pareto rank (binary tournament), blend crossover, Gaussian mutation, elitism of the current front.
+    Returns the archive (every evaluated individual) and the indices of its final Pareto front."""
+    rng = np.random.default_rng(seed)
+    m, d = A_train.shape[1], S_train.shape[1]
+    fit_prob = Problem(S_fit, A_fit, cost, ref, 0.0)
+    archive = []
+
+    def score(genes):
+        th = train_head(S_train, A_train, cost, ref, genes, steps=steps, seed=int(rng.integers(1 << 31)))
+        _, gap, rc = fit_prob.evaluate(th[None])
+        archive.append(dict(genes=genes.tolist(), theta=th, gap_pp=float(gap[0]), rel_cost=float(rc[0])))
+        return float(rc[0]), float(gap[0])
+
+    pop = random_genes(rng, popsize)
+    pop[0] = [-2.0, 2.0, 0.0, 0.0, -4.0, 0.0, 0.0]                 # near "always ResNet101" anchor
+    sc = np.array([score(g) for g in pop])
+    span = GENE_HI - GENE_LO
+    for _ in range(generations - 1):
+        rank = pareto_rank(sc[:, 0], sc[:, 1])
+        elite = [i for i in np.argsort(rank, kind="stable")[: max(2, popsize // 4)]]
+        kids = [pop[i] for i in elite]
+        while len(kids) < popsize:
+            a, b_ = (min(rng.integers(0, popsize, 2), key=lambda i: rank[i]) for _ in range(2))
+            u = rng.random(len(span))
+            child = u * pop[a] + (1 - u) * pop[b_] + 0.1 * span * rng.standard_normal(len(span)) * (rng.random(len(span)) < 0.3)
+            kids.append(np.clip(child, GENE_LO, GENE_HI))
+        new = np.stack(kids)
+        new_sc = np.array([sc[elite[i]] if i < len(elite) else score(g) for i, g in enumerate(new)])
+        pop, sc = new, new_sc
+    front = nondominated([a["rel_cost"] for a in archive], [a["gap_pp"] for a in archive])
+    return archive, front
