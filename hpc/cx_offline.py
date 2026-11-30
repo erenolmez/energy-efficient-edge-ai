@@ -38,7 +38,7 @@ import argparse
 import itertools
 import json
 from pathlib import Path
-import sys
+
 
 import numpy as np
 
