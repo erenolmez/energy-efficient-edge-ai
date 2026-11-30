@@ -16,7 +16,7 @@
 # Resumable after a node failure (--requeue): a finished phase is skipped, a half-written one restarts.
 set -euo pipefail
 : "${SLURM_JOB_ID:?Submit through the scheduler}"
-PHASE="${1:?phase: train | calibrate | heldout | family-locks | tiny-trt}"
+PHASE="${1:?phase: train | calibrate | heldout | family-locks | tiny-trt | no-r101}"
 SCRATCH_FLASH="${SCRATCH_FLASH:-/mnt/beegfs/eolmez}"
 STUDY_BASE="${STUDY_BASE:-${SCRATCH_FLASH}/clean_classifier_study}"
 CIFAR_DATA="${CIFAR_DATA:-${SCRATCH_FLASH}/datasets/cifar100}"
@@ -54,6 +54,11 @@ case "$PHASE" in
     if [[ -f "$OUT/heldout_tiny_trt/routers2_tiny-trt.json" ]]; then echo "tiny-trt already done"; exit 0; fi
     rm -rf "$OUT/heldout_tiny_trt"
     srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_routers2 --phase tiny-trt "${COMMON[@]}" --repeats 3 ;;
+  no-r101)
+    test -f "$OUT/calibration/lock.json" || { echo "No calibration lock; run calibrate first" >&2; exit 1; }
+    if [[ -f "$OUT/heldout_no_r101/routers2_no-r101.json" ]]; then echo "no-r101 already done"; exit 0; fi
+    rm -rf "$OUT/heldout_no_r101"
+    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_routers2 --phase no-r101 "${COMMON[@]}" --repeats 3 ;;
   *) echo "Unknown phase $PHASE" >&2; exit 1 ;;
 esac
 date -u

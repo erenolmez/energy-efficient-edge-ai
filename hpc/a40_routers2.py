@@ -57,7 +57,8 @@ GRID = {
     "greedy": [dict(share=s) for s in (0.25, 0.50, 0.75)],
     "head-8way": [dict(margin=m) for m in (0.0, 0.01, 0.02, 0.05)],
     "class-strength": [dict(margin=m) for m in (0.0, 0.02, 0.05)],
-    "jump-good-enough": [dict(keep=k, margin=m) for k in (0.70, 0.80) for m in (0.02, 0.05, 0.10)],
+    "jump-good-enough": [dict(keep=k, margin=m) for k in (0.70, 0.80) for m in (0.0, 0.02, 0.05, 0.10)],   # 0.0 = best-class jump
+    "cascade": [dict(share=s) for s in (0.05, 0.10, 0.15, 0.20, 0.25, 0.30, 0.40)],
     "head-batch": [dict(margin=m) for m in (0.0, 0.01, 0.02, 0.05)],
     "class-batch": [dict(margin=m) for m in (0.0, 0.01, 0.02, 0.05)],
     "chain3": [dict(s1=a, s2=c) for a, c in ((0.25, 0.25), (0.35, 0.35), (0.5, 0.25), (0.5, 0.5))],
@@ -269,7 +270,8 @@ def run(args):
     from hpc.clean_protocol import validate_split
     from hpc.scratch_recipes import make_plan
 
-    heldout = args.phase in ("heldout", "family-locks", "tiny-trt")
+    heldout = args.phase in ("heldout", "family-locks", "tiny-trt", "no-r101")
+    nor = args.phase == "no-r101"              # ResNet101 removed from the bank: refit on dev, lock on cal, test, all in one run
     extra = args.phase in ("family-locks", "tiny-trt")   # test-set follow-up of every family's own lock not already timed
     tiny_trt = args.phase == "tiny-trt"        # the same TinyCNN locks, re-timed with TensorRT FP16 router engines
     require(os.environ.get("SLURM_JOB_ID"), "Run on a Slurm allocation, not a login node")
@@ -278,7 +280,7 @@ def run(args):
     torch.backends.cudnn.allow_tf32 = False
     gpu = torch.cuda.get_device_name(0)
     require("A40" in gpu or args.allow_other_gpu, f"Expected an A40, got {gpu}")
-    out = args.output / ("heldout_tiny_trt" if tiny_trt else "heldout_family_locks" if extra else "heldout" if heldout else "calibration")
+    out = args.output / ("heldout_no_r101" if nor else "heldout_tiny_trt" if tiny_trt else "heldout_family_locks" if extra else "heldout" if heldout else "calibration")
     require(not out.exists(), f"{out} exists; each phase runs once")
     code_sha = {p.name: sha256(p) for p in (Path(__file__), Path(__file__).with_name("router_suite.py"),
                                             Path(__file__).with_name("router_ablation.py"))}
@@ -295,7 +297,7 @@ def run(args):
         require(lock.get("phase") == "calibration" and lock.get("test_evaluated") is False, "Not a calibration lock")
         for path, digest in lock["files"].items():
             require(sha256(path) == digest, f"Locked file changed: {path}")
-        if extra:   # only REMOVED_FAMILIES / FAMILIES bookkeeping changed after the lock; policy code is the same
+        if extra or nor:   # policy code may have grown since the lock; only the locked files (engines, head) must match
             code_note = {k: ("same" if lock["code_sha256"].get(k) == v else "changed since lock") for k, v in code_sha.items()}
             log(event="code_vs_lock", **code_note)
         else:
@@ -310,13 +312,15 @@ def run(args):
         require(len(ds) == 10000, "Expected the official 10k CIFAR-100 test set")
         images, labels = np.ascontiguousarray(ds.data), np.asarray(ds.targets, int)
         role = np.full(len(labels), 2)
-        if extra:   # the TinyCNN routers are locked here, on router_calibration 2k (same draws as the main lock)
+        if extra or nor:   # also router_calibration 2k (same draws as the main lock); no-r101 also refits on development
             dtr = CIFAR100(args.data, train=True, download=False)
             validate_split(split, dtr.targets)
-            ci_ = np.asarray(split["indices"][CAL_ROLE])
+            rl = (DEV_ROLES + (CAL_ROLE,)) if nor else (CAL_ROLE,)
+            parts = [np.asarray(split["indices"][r]) for r in rl]
+            ci_ = np.concatenate(parts)
             images = np.ascontiguousarray(np.concatenate([dtr.data[ci_], images]))
             labels = np.concatenate([np.asarray(dtr.targets, int)[ci_], labels])
-            role = np.concatenate([np.full(len(ci_), 1), role])
+            role = np.concatenate([np.full(len(p_), 1 if r == CAL_ROLE else 0) for r, p_ in zip(rl, parts)] + [role])
     else:
         ds = CIFAR100(args.data, train=True, download=False)  # never the test set here
         validate_split(split, ds.targets)
@@ -494,7 +498,7 @@ def run(args):
     # ---- router ablation (40k pretraining vs architecture vs correctness-only training); fit on dev only
     from hpc import router_ablation as RA
     ablation = None
-    if not extra:
+    if not extra and not nor:
         t_ck = args.output / "router" / f"tinycnn-pre40k-s{SEED}.pt"
         require(t_ck.exists(), f"TinyCNN checkpoint missing: {t_ck} (run --phase train)")
         tiny = RA.tiny_net().cuda().eval()
@@ -514,6 +518,14 @@ def run(args):
         log(event="ablation", **{k: dict(mean_auroc=v["mean_auroc"], mean_brier=v["mean_brier"]) for k, v in ablation["routers"].items()})
 
     Pd = {"r8w2": P}                                        # P(correct) per 109-column router key
+    r101 = names.index(REFERENCE)
+    if nor:   # reference and escalation target = the best remaining model on calibration
+        allowed = [j for j in range(8) if j != r101]
+        cal_acc = {j: 100 * float(correct[j, role == 1].mean()) for j in allowed}
+        ref = max(allowed, key=lambda j: cal_acc[j])
+        if mnl == ref:
+            mnl = names.index("resnet18")
+        log(event="no_r101", reference=names[ref], first=names[mnl], cal_accuracy={names[j]: v for j, v in cal_acc.items()})
     TR = {}
     if extra:   # TinyCNN routers as full routers (same 109-column layout; e2e nets have no own answer)
         from hpc import router_ablation as RA
@@ -671,10 +683,11 @@ def run(args):
             return np.concatenate([correct[:8], (preds[k] == labels)[None]], 0)
         return correct
 
-    order_b1 = [OWN] + [int(j) for j in np.argsort([table["first"][f"fixed{j}"]["1"][0] for j in range(8)], kind="stable")]
+    order_b1 = [OWN] + [int(j) for j in np.argsort([table["first"][f"fixed{j}"]["1"][0] for j in range(8)], kind="stable")
+                        if not (nor and j == r101)]
 
     # ---- fit (development) and lock (calibration)
-    if not heldout:
+    if not heldout or nor:
         dev, cal = role == 0, role == 1
         fit = dict(greedy={str(g["share"]): threshold(rconf[dev], g["share"]) for g in GRID["greedy"]}, order=order_b1)
         T, n_c = class_table(correct, rpred, dev, shrink=SHRINK)                 # 100 x 9, by router class
@@ -698,15 +711,21 @@ def run(args):
                 classes={m_: fit["jump-good-enough"][f"{k_}/{m_}"]["classes_per_model"]
                          for m_ in sorted({g["margin"] for g in GRID["jump-good-enough"]})})
         r18 = names.index("resnet18")
+        chain_mid = mnl
+        if chain_mid in (r18, ref):   # no-r101 with MNv3-L as the reference: the best remaining middle model on dev
+            chain_mid = max((j for j in range(8) if j not in (r18, ref, r101)), key=lambda j: correct[j, dev].mean())
+        fit["cascade"] = {str(g["share"]): threshold(confs[mnl][dev], g["share"]) for g in GRID["cascade"]}
         fit["chain3"] = {}
         for g in GRID["chain3"]:
             t1 = threshold(confs[r18][dev], g["s1"])
-            t2 = threshold(confs[mnl][dev & (confs[r18] < t1)], g["s2"])
+            t2 = threshold(confs[chain_mid][dev & (confs[r18] < t1)], g["s2"])
             fit["chain3"][f"{g['s1']}/{g['s2']}"] = [t1, t2]
 
         def policies(fam, b):
             res = []
-            for g in (GRID[fam] if fam != "fixed" else [dict(model=j) for j in range(8)]):
+            for g in (GRID[fam] if fam != "fixed" else [dict(model=j) for j in range(8) if not (nor and j == r101)]):
+                if fam == "agree" and names.index(g["mid"]) in (mnl, ref):
+                    continue
                 if fam == "fixed":
                     pol = dict(family="fixed", model=g["model"], name=f"fixed {names[g['model']]}")
                 elif fam == "greedy":
@@ -727,10 +746,14 @@ def run(args):
                     pol = dict(family="head-batch", margin=g["margin"], order=order_b1, name=f"batch margin={g['margin']}")
                 elif fam == "chain3":
                     t1, t2 = fit["chain3"][f"{g['s1']}/{g['s2']}"]
-                    pol = dict(family="chain3", first=r18, mid=mnl, t1=t1, t2=t2, name=f"R18 {g['s1']}, MNv3-L {g['s2']}")
+                    pol = dict(family="chain3", first=r18, mid=chain_mid, t1=t1, t2=t2,
+                               name=f"R18 {g['s1']}, {SHORT[names[chain_mid]]} {g['s2']}")
+                elif fam == "cascade":
+                    pol = dict(family="cascade", first=mnl, t=fit["cascade"][str(g["share"])],
+                               name=f"{SHORT[names[mnl]]} -> {SHORT[names[ref]]} share={g['share']}")
                 else:
                     pol = dict(family="two-threshold", first=mnl, mid=names.index(g["mid"]), t_hard=-1.0, t_mid=2.0,
-                               verify=True, name=f"agree MNv3-L + {SHORT[g['mid']]}")
+                               verify=True, name=f"agree {SHORT[names[mnl]]} + {SHORT[g['mid']]}")
                 pol["suite_family"] = fam
                 res.append(pol)
             return res
@@ -847,14 +870,17 @@ def run(args):
     # ---- timing and accuracy on the evaluation stream (calibration 2k or test 10k)
     ex = Executor(backend, ref, mnl, MAX_BATCH, pad_to=pad_to if args.pad else None)
     eval_idx = np.flatnonzero(role == (1 if not heldout else 2))
+    ref_arm = "fixed-resnet101" if names[ref] == "resnet101" else f"fixed-{names[ref]} (reference)"
     srng, brng = np.random.default_rng(args.seed + 1), np.random.default_rng(args.seed + 3)
     timing, offline = [], []
     for b in BATCHES:
         bt = eval_idx[make_stream(len(eval_idx), b, srng, None)[0]]
         nb = len(bt)
         host = torch.from_numpy(np.ascontiguousarray(images[bt.reshape(-1)])).pin_memory()
-        arms = {"fixed-resnet101": dict(family="fixed", model=ref, name="fixed resnet101"),
-                "fixed-mnv3l": dict(family="fixed", model=mnl, name="fixed mobilenetv3_large")}
+        arms = {ref_arm: dict(family="fixed", model=ref, name=f"fixed {names[ref]}"),
+                f"fixed-{names[mnl]}": dict(family="fixed", model=mnl, name=f"fixed {names[mnl]}")}
+        if nor:
+            arms["fixed-resnet101 (context, not in the bank)"] = dict(family="fixed", model=r101, name="fixed resnet101")
         keys_of = {}
         for key, Lk in locked.items():
             if Lk["batch"] == b and not Lk["fallback"]:
@@ -920,7 +946,7 @@ def run(args):
                    for k in ("latency_ms", "latency_p90_ms", "ms_per_image", "energy_mj_per_image", "served_accuracy")
                    if any(r.get(k) is not None for r in rs)}
             made.append(dict(batch=b, arm=a, repeats=len(rs), **med, mismatch=max(r.get("served_vs_offline_mismatch", 0) for r in rs)))
-        refrow = next(r for r in made if r["arm"] == "fixed-resnet101")
+        refrow = next(r for r in made if r["arm"] == ref_arm)
         for row in made:
             row["latency_saving_pct"] = 100 * (1 - row["ms_per_image"] / refrow["ms_per_image"])
             row["p90_saving_pct"] = 100 * (1 - row["latency_p90_ms"] / refrow["latency_p90_ms"])
@@ -928,7 +954,10 @@ def run(args):
                 row["energy_saving_pct"] = 100 * (1 - row["energy_mj_per_image"] / refrow["energy_mj_per_image"])
         agg += made
     free, total = torch.cuda.mem_get_info()
-    label = ("HELD-OUT TINYCNN ROUTERS ON TENSORRT (follow-up comparison on the already-seen test 10k): the TinyCNN locks of the "
+    label = (f"NO-RESNET101 (follow-up comparison on the already-seen test 10k): ResNet101 removed from the bank; reference and "
+             f"escalation target = {names[ref]} (best remaining on calibration), first stage {names[mnl]}; refit on development, "
+             f"locked on router_calibration 2k within 1 pp of {names[ref]}, gaps and savings below are vs {names[ref]}" if nor else
+             "HELD-OUT TINYCNN ROUTERS ON TENSORRT (follow-up comparison on the already-seen test 10k): the TinyCNN locks of the "
              "family-locks run, unchanged, served with TensorRT FP16 router engines" if tiny_trt else
              "HELD-OUT FAMILY LOCKS (follow-up comparison on the already-seen test 10k): each router family's own calibration lock "
              "that the main lock did not select" if extra else
@@ -992,7 +1021,7 @@ def markdown(res):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--phase", choices=("train", "calibrate", "heldout", "family-locks", "tiny-trt"), required=True)
+    p.add_argument("--phase", choices=("train", "calibrate", "heldout", "family-locks", "tiny-trt", "no-r101"), required=True)
     p.add_argument("--stage-a", type=Path, required=True)
     p.add_argument("--base", type=Path, required=True)
     p.add_argument("--data", type=Path, required=True)
