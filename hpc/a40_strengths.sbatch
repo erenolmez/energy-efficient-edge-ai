@@ -5,7 +5,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --gres=gpu:1
 #SBATCH --mem=48G
-#SBATCH --time=08:00:00
+#SBATCH --time=03:00:00
 #SBATCH --partition=gpu_a40_ext
 # Strengths router on the A40 (hpc/a40_strengths.py), one phase per job:
 #   sbatch ... hpc/a40_strengths.sbatch calibrate   dev/cal passes, complementarity, A40 cost table, heads, router engines, lock
