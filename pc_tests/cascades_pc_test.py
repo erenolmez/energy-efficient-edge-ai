@@ -24,7 +24,7 @@ import numpy as np
 from hpc.a40_serving import make_stream, summarize_times
 from hpc.a40_cascades import accuracy_and_random, boot_ci, resnet8_model, SHORT
 from hpc.a40_routers2 import router_net, head_net, fused_net
-from hpc.router_suite import OWN, BATCH_LEVEL, simulate2, Executor, measure_serial
+from hpc.router_suite import OWN, BATCH_LEVEL, REMOVED_FAMILIES, simulate2, Executor, measure_serial
 
 NAMES = ["resnet18", "resnet34", "resnet50", "resnet101", "mobilenetv3_small", "mobilenetv3_large",
          "efficientnet_b0", "shufflenetv2_x1_0"]
@@ -174,6 +174,8 @@ def main(argv=None):
         arms = {"fixed-resnet101": dict(family="fixed", model=ref), "fixed-mnv3l": dict(family="fixed", model=mnl)}
         keys_of = {}
         for key, Lk in locked:
+            if Lk["family"] in REMOVED_FAMILIES:          # dropped routers: not served on the PC
+                continue
             if Lk["batch"] == b and not Lk["fallback"]:
                 nm = f"{key.split()[0]} {Lk['family']}: {Lk['policy']['name']}"
                 arms.setdefault(nm, Lk["policy"]); keys_of.setdefault(nm, []).append(key)

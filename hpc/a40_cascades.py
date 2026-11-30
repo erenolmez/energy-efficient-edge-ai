@@ -80,7 +80,8 @@ GRID = {
                       for v in (False, True)],
     "jump-class": [dict(keep=k, verify=v) for k in (0.60, 0.70, 0.75, 0.80) for v in (False, True)],
 }
-FAMILIES = tuple(GRID) + ("fixed",)
+from hpc.router_suite import REMOVED_FAMILIES  # noqa: E402  (greedy-r8 and two-threshold: dropped from future runs)
+FAMILIES = tuple(f for f in GRID if f not in REMOVED_FAMILIES) + ("fixed",)
 POOL_SIZE = 32
 POOL_MAX_WAIT = 16
 R8_SEED = 42

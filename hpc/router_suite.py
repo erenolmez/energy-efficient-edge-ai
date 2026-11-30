@@ -32,6 +32,9 @@ import time
 import numpy as np
 
 OWN = 8
+# Dropped after the job 4/5 held-out runs (eren, 30 Nov): ResNet8 greedy (misses the 1 pp budget at most B; chain3 does the
+# same job better) and the two-threshold cascade (chain3 and the good-enough jump do it better). Results stay in the summaries.
+REMOVED_FAMILIES = ("greedy-r8", "greedy", "two-threshold")
 BATCH_LEVEL = ("fixed", "batch-rerun", "head-batch", "class-batch")   # one decision per request: random control across the stream
 MODEL_FIRST = ("cascade", "batch-rerun", "two-threshold", "jump-class", "chain3")
 

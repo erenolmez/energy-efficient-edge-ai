@@ -48,7 +48,7 @@ from hpc.a40_serving import make_stream, require, sha256, summarize_times, write
 from hpc.a40_cascades import (threshold, class_table, accuracy_and_random, pad_size, boot_ci, lock_choice,
                               BATCHES, OBJECTIVES, REFERENCE, FIRST, MAX_BATCH, SIZE, STATIC, BUDGET_PP,
                               DEV_ROLES, CAL_ROLE, SHRINK, SHORT)
-from hpc.router_suite import OWN, BATCH_LEVEL, good_enough_choice, simulate2, request_cost2, Executor, measure_serial
+from hpc.router_suite import OWN, BATCH_LEVEL, REMOVED_FAMILIES, good_enough_choice, simulate2, request_cost2, Executor, measure_serial
 
 SEED = 42
 EPOCHS = 60
@@ -63,7 +63,7 @@ GRID = {
     "chain3": [dict(s1=a, s2=c) for a, c in ((0.25, 0.25), (0.35, 0.35), (0.5, 0.25), (0.5, 0.5))],
     "agree": [dict(mid="resnet18"), dict(mid="mobilenetv3_small")],
 }
-FAMILIES = tuple(GRID) + ("fixed",)
+FAMILIES = tuple(f for f in GRID if f not in REMOVED_FAMILIES) + ("fixed",)   # greedy dropped
 
 
 def router_net(width=WIDTH, classes=100):
