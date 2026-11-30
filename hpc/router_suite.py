@@ -21,6 +21,9 @@ Families (all from hpc/a40_cascades.py plus the overnight PC routers):
   head-batch    r8w2 head summed over the request: the WHOLE request goes to the cheapest option with
                 sum P(option) >= sum P(ResNet101) - margin * B (one model per request, no per-image
                 split; the low-overhead batch-level router)
+  class-batch   the same one-model-per-request rule, but the expected accuracy of option o on image i is
+                sum_c p_router(c | i) * T[c, o], T = per-TRUE-class accuracy table built on development
+                images (router class probabilities x class statistics)
 """
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ import time
 import numpy as np
 
 OWN = 8
-BATCH_LEVEL = ("fixed", "batch-rerun", "head-batch")   # one decision per request: random control across the stream
+BATCH_LEVEL = ("fixed", "batch-rerun", "head-batch", "class-batch")   # one decision per request: random control across the stream
 MODEL_FIRST = ("cascade", "batch-rerun", "two-threshold", "jump-class", "chain3")
 
 
@@ -46,7 +49,7 @@ def first_of(pol, mnl):
         return "r8"
     if fam == "greedy":
         return pol.get("router", "r8w2")
-    if fam in ("head-8way", "class-strength", "head-batch"):
+    if fam in ("head-8way", "class-strength", "head-batch", "class-batch"):
         return "r8w2"
     return int(pol.get("first", mnl))
 
@@ -106,7 +109,7 @@ def decide2(pol, L, ref, mnl):
         if sel.any():
             groups[int(pol["mid"])] = np.flatnonzero(sel)
         esc2 = (int(pol["mid"]), float(pol["t2"]))
-    elif fam == "head-batch":
+    elif fam in ("head-batch", "class-batch"):
         S = np.asarray(L["P"], float).sum(0)
         o = next(int(j) for j in pol["order"] if S[j] >= S[ref] - pol["margin"] * b - 1e-9)
         if o == ref:
@@ -143,18 +146,22 @@ def resolve2(first, groups, direct, verify, esc2, first_pred, gpred, gconf, ref)
     return r, label
 
 
-def local_outputs(first, ix, preds, confs, P):
-    """First-stage outputs of one request from the global arrays. preds/confs: dict key -> (n,)."""
+def local_outputs(first, ix, preds, confs, P, pol=None, Q=None):
+    """First-stage outputs of one request from the global arrays. preds/confs: dict key -> (n,).
+    class-batch: P = router class probabilities Q (n x 100) times the policy's class table (100 x 9)."""
+    if pol is not None and pol["family"] == "class-batch":
+        require(Q is not None, "class-batch needs the router class probabilities Q")
+        return dict(conf=confs[first][ix], pred=preds[first][ix], P=np.asarray(Q)[ix] @ np.asarray(pol["table"], float))
     return dict(conf=confs[first][ix], pred=preds[first][ix], P=None if P is None else P[ix])
 
 
-def simulate2(pol, bt, preds, confs, P, ref, mnl):
+def simulate2(pol, bt, preds, confs, P, ref, mnl, Q=None):
     """Offline replay. preds/confs: dict key (0..7, 'r8', 'r8w2') -> (n,). Returns calls
     [(first, [(model, n), ...], extra_sync)] and answering-model labels (nb x B)."""
     first = first_of(pol, mnl)
     calls, labels = [], np.zeros(bt.shape, int)
     for k, ix in enumerate(bt):
-        L = local_outputs(first, ix, preds, confs, P)
+        L = local_outputs(first, ix, preds, confs, P, pol, Q)
         groups, direct, verify, esc2 = decide2(pol, L, ref, mnl)
         gp = {m: preds[m][ix[idx]] for m, idx in groups.items()}
         gc = {m: confs[m][ix[idx]] for m, idx in groups.items()}
@@ -199,13 +206,20 @@ class Executor:
         self.idx_d = torch.empty(4 * max_batch, dtype=torch.int64, device="cuda")
         self.gp_h = torch.empty(max_batch, dtype=torch.int64, **pin)
         self.gc_h = torch.empty(max_batch, dtype=torch.float32, **pin)
+        self.tables = {}
 
-    def _first(self, first, raw, x, b):
+    def _first(self, first, raw, x, b, table=None):
         t = self.t
         if first in ("r8", "r8w2"):
             out = self.be.router(first, self.be.prep32(raw)).float()
-            c, p = out[:, :100].softmax(1).max(1)
-            if first == "r8w2":
+            q = out[:, :100].softmax(1)
+            c, p = q.max(1)
+            if table is not None:                      # class-batch: expected accuracy from class statistics
+                key = id(table)
+                if key not in self.tables:
+                    self.tables[key] = t.tensor(np.asarray(table, np.float32), device="cuda")
+                self.P_h[:b].copy_(q @ self.tables[key], non_blocking=True)
+            elif first == "r8w2":
                 self.P_h[:b].copy_(out[:, 100:109], non_blocking=True)
         else:
             c, p = self.be.bank(first, x).float().softmax(1).max(1)
@@ -236,7 +250,7 @@ class Executor:
             self.ids_h[:b].copy_(self.be.bank(first, x).argmax(1), non_blocking=True)
             self.be.stream.synchronize()
             return self.ids_h[:b].numpy().copy()
-        L, ans = self._first(first, raw, x, b)
+        L, ans = self._first(first, raw, x, b, pol.get("table") if pol["family"] == "class-batch" else None)
         groups, direct, verify, esc2 = decide2(pol, L, self.ref, self.mnl)
         off, goff, slots = 0, 0, {}
         need = (verify or esc2 is not None) and bool(groups)

@@ -14,6 +14,9 @@ Routers (hpc/router_suite.py has the exact rules):
                   development uncertain images) -- not the best one, so more classes go to cheap models
   head-batch      the r8w2 head summed over the request picks ONE model for the whole request (cheapest
                   option with sum P >= sum P(ResNet101) - margin * B): no per-image split
+  class-batch     ResNet8x2 class probabilities x per-true-class accuracy table of the 9 options (development)
+                  -> expected accuracy per option per image, summed over the request; ONE model for the
+                  whole request (cheapest with sum >= sum(ResNet101) - margin * B)
   chain3          R18 -> MNv3-L -> ResNet101 confidence chain (two shares)
   agree           MNv3-L and a second cheap model both run; agreement is answered, disagreement -> ResNet101
                   (R18 + MNv3-L, MNv3-S + MNv3-L)
@@ -56,6 +59,7 @@ GRID = {
     "class-strength": [dict(margin=m) for m in (0.0, 0.02, 0.05)],
     "jump-good-enough": [dict(keep=k, margin=m) for k in (0.70, 0.80) for m in (0.02, 0.05, 0.10)],
     "head-batch": [dict(margin=m) for m in (0.0, 0.01, 0.02, 0.05)],
+    "class-batch": [dict(margin=m) for m in (0.0, 0.01, 0.02, 0.05)],
     "chain3": [dict(s1=a, s2=c) for a, c in ((0.25, 0.25), (0.35, 0.35), (0.5, 0.25), (0.5, 0.5))],
     "agree": [dict(mid="resnet18"), dict(mid="mobilenetv3_small")],
 }
@@ -424,6 +428,7 @@ def run(args):
 
     # ---- pass 2: router engine outputs (used everywhere) + parity vs PyTorch
     P = np.zeros((n, 9)); rconf = np.zeros(n); rpred = np.zeros(n, np.int64)
+    Q = np.zeros((n, 100), np.float32)                                          # router class probabilities
     agree, dP = [], 0.0
     with torch.inference_mode(), torch.cuda.stream(stream):
         for a in range(0, n, MAX_BATCH):
@@ -433,7 +438,9 @@ def run(args):
             x32 = prep32(raw)
             o = RW(x32).float()
             ot = fused(x32).float()
-            c_, p_ = o[:, :100].softmax(1).max(1)
+            q_ = o[:, :100].softmax(1)
+            c_, p_ = q_.max(1)
+            Q[a:a + len(h)] = q_.cpu().numpy()
             P[a:a + len(h)] = o[:, 100:].cpu().numpy(); rconf[a:a + len(h)] = c_.cpu().numpy(); rpred[a:a + len(h)] = p_.cpu().numpy()
             agree.append((ot[:, :100].argmax(1) == p_).float().mean().item())
             dP = max(dP, float((ot[:, 100:] - o[:, 100:]).abs().max()))
@@ -534,6 +541,8 @@ def run(args):
         fit = dict(greedy={str(g["share"]): threshold(rconf[dev], g["share"]) for g in GRID["greedy"]}, order=order_b1)
         T, n_c = class_table(correct, rpred, dev, shrink=SHRINK)                 # 100 x 9, by router class
         fit["class_table"] = T.round(4).tolist()
+        Ttrue, _ = class_table(correct, labels, dev, shrink=SHRINK)            # 100 x 9, by TRUE class
+        fit["true_class_table"] = Ttrue.round(5).tolist()
         fit["class-strength"] = {}
         for g in GRID["class-strength"]:
             ch = np.array([next(o for o in order_b1 if T[c, o] >= T[c, ref] - g["margin"] - 1e-12) for c in range(100)])
@@ -573,6 +582,9 @@ def run(args):
                     f_ = fit["jump-good-enough"][f"{g['keep']}/{g['margin']}"]
                     pol = dict(family="jump-class", first=mnl, t=f_["t"], choice=f_["choice"], verify=False,
                                name=f"keep={g['keep']}, margin={g['margin']}")
+                elif fam == "class-batch":
+                    pol = dict(family="class-batch", margin=g["margin"], order=order_b1, table=fit["true_class_table"],
+                               name=f"class-stats batch margin={g['margin']}")
                 elif fam == "head-batch":
                     pol = dict(family="head-batch", margin=g["margin"], order=order_b1, name=f"batch margin={g['margin']}")
                 elif fam == "chain3":
@@ -597,7 +609,7 @@ def run(args):
                     accs, rnds, cost = [], [], {o: [] for o in OBJECTIVES}
                     shares = np.zeros(9)
                     for bt in draws:
-                        calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl)
+                        calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl, Q)
                         got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
                         accs.append(100 * got.mean()); rnds.append(100 * rnd.mean())
                         shares += np.bincount(lab.ravel(), minlength=9) / lab.size
@@ -643,7 +655,7 @@ def run(args):
                 nm = f"{Lk['family']}: {Lk['policy']['name']}"
                 arms.setdefault(nm, Lk["policy"]); keys_of.setdefault(nm, []).append(key)
         for nm, pol in arms.items():
-            calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl)
+            calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl, Q)
             got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
             refc = correct[ref][bt].astype(float)
             offline.append(dict(batch=b, arm=nm, locks=keys_of.get(nm, []), accuracy=100 * float(got.mean()),
