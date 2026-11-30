@@ -9,10 +9,18 @@ Routers (hpc/router_suite.py has the exact rules):
                   per image the cheapest option with P >= P(ResNet101) - margin
   class-strength  the router's predicted class indexes a table of per-class accuracy of the 9 options,
                   built on development images (shrunk toward each option's overall accuracy)
+  jump-good-enough MNv3-L first; its least-confident share jumps to, per MNv3-L predicted class, the
+                  CHEAPEST bank model within `margin` of the best bank model on that class (table on
+                  development uncertain images) -- not the best one, so more classes go to cheap models
+  head-batch      the r8w2 head summed over the request picks ONE model for the whole request (cheapest
+                  option with sum P >= sum P(ResNet101) - margin * B): no per-image split
   chain3          R18 -> MNv3-L -> ResNet101 confidence chain (two shares)
   agree           MNv3-L and a second cheap model both run; agreement is answered, disagreement -> ResNet101
                   (R18 + MNv3-L, MNv3-S + MNv3-L)
   fixed           each bank model alone (fallback candidates)
+
+Also a router ablation (hpc/router_ablation.py): TinyCNN pretrained on the same 40k images + the same head,
+and TinyCNN trained on correctness labels only (8k / 3k), scored by AUROC/Brier and router latency.
 
 Roles, lock rule, A40 measurement and labels are those of hpc/a40_cascades.py: development =
 classifier_validation + router_train (thresholds, head, tables), calibration = router_calibration 2k
@@ -37,7 +45,7 @@ from hpc.a40_serving import make_stream, require, sha256, summarize_times, write
 from hpc.a40_cascades import (threshold, class_table, accuracy_and_random, pad_size, boot_ci, lock_choice,
                               BATCHES, OBJECTIVES, REFERENCE, FIRST, MAX_BATCH, SIZE, STATIC, BUDGET_PP,
                               DEV_ROLES, CAL_ROLE, SHRINK, SHORT)
-from hpc.router_suite import OWN, simulate2, request_cost2, Executor, measure_serial
+from hpc.router_suite import OWN, BATCH_LEVEL, good_enough_choice, simulate2, request_cost2, Executor, measure_serial
 
 SEED = 42
 EPOCHS = 60
@@ -46,6 +54,8 @@ GRID = {
     "greedy": [dict(share=s) for s in (0.25, 0.50, 0.75)],
     "head-8way": [dict(margin=m) for m in (0.0, 0.01, 0.02, 0.05)],
     "class-strength": [dict(margin=m) for m in (0.0, 0.02, 0.05)],
+    "jump-good-enough": [dict(keep=k, margin=m) for k in (0.70, 0.80) for m in (0.02, 0.05, 0.10)],
+    "head-batch": [dict(margin=m) for m in (0.0, 0.01, 0.02, 0.05)],
     "chain3": [dict(s1=a, s2=c) for a, c in ((0.25, 0.25), (0.35, 0.35), (0.5, 0.25), (0.5, 0.5))],
     "agree": [dict(mid="resnet18"), dict(mid="mobilenetv3_small")],
 }
@@ -121,16 +131,27 @@ def fused_net(net, head):
 
 
 def train_router(args):
+    """Both 40k-pretrained routers: ResNet8x2 (the router) and TinyCNN (the pretraining ablation)."""
+    from hpc.router_ablation import tiny_net
+    out = args.output / "router"
+    metas = {}
+    for key, ck, build, arch in (("router", out / f"resnet8w{WIDTH}-s{SEED}.pt", router_net, f"cifar_resnet8_w{WIDTH}"),
+                                 ("tinycnn_pre40k", out / f"tinycnn-pre40k-s{SEED}.pt", tiny_net, "tinycnn48")):
+        metas[key] = _train_classifier(args, ck, build, arch)
+    write(out / "router.json", dict(metas["router"], tinycnn_pre40k=metas["tinycnn_pre40k"]))
+
+
+def _train_classifier(args, ck, build, arch):
     import torch
     import torch.nn.functional as F
     from torchvision.datasets import CIFAR100
     from hpc.clean_protocol import validate_split
     from hpc.scratch_recipes import make_plan
 
-    out = args.output / "router"
-    ck = out / f"resnet8w{WIDTH}-s{SEED}.pt"
+    out = ck.parent
     if ck.exists():
-        log(event="train_skip", checkpoint=str(ck)); return
+        log(event="train_skip", checkpoint=str(ck))
+        return dict(torch.load(ck, map_location="cpu", weights_only=False)["meta"], checkpoint=str(ck), sha256=sha256(ck))
     out.mkdir(parents=True, exist_ok=True)
     split = json.loads((args.base / "split_seed42.json").read_text())
     ds = CIFAR100(args.data, train=True, download=False)  # never the test set
@@ -142,7 +163,7 @@ def train_router(args):
     sd = torch.tensor(plan["normalization_std"], device="cuda").view(1, 3, 1, 1)
     data = torch.from_numpy(ds.data).permute(0, 3, 1, 2).contiguous()
     torch.manual_seed(SEED); rng = np.random.default_rng(SEED)
-    net = router_net().cuda().to(memory_format=torch.channels_last)
+    net = build().cuda().to(memory_format=torch.channels_last)
     opt = torch.optim.SGD(net.parameters(), lr=0.1, momentum=0.9, nesterov=True, weight_decay=5e-4)
     sched = torch.optim.lr_scheduler.OneCycleLR(opt, 0.1, total_steps=EPOCHS * (len(tr) // 128), pct_start=0.15, anneal_strategy="cos")
     scaler = torch.amp.GradScaler()
@@ -172,15 +193,15 @@ def train_router(args):
     net.eval()
     with torch.inference_mode():
         pv = torch.cat([net(prep(data[va[s:s + 1000]].cuda(), False)).argmax(1).cpu() for s in range(0, len(va), 1000)])
-    meta = dict(architecture=f"cifar_resnet8_w{WIDTH}", params=sum(p.numel() for p in net.parameters()), seed=SEED,
+    meta = dict(architecture=arch, params=sum(p.numel() for p in net.parameters()), seed=SEED,
                 epochs=EPOCHS, train_role="classifier_train", images=len(tr),
                 classifier_validation_accuracy=100 * float((pv.numpy() == labels[va]).mean()),
                 recipe="as hpc/a40_cascades.py ResNet8 (SGD nesterov one-cycle 0.1, wd 5e-4, crop+flip, FP16 autocast, last epoch)")
     tmp = ck.with_suffix(".tmp")
     torch.save(dict(state={k: v.float().cpu() for k, v in net.state_dict().items()}, meta=meta), tmp)
     tmp.replace(ck)
-    write(out / "router.json", dict(meta, checkpoint=str(ck), sha256=sha256(ck)))
     log(event="train_done", **meta)
+    return dict(meta, checkpoint=str(ck), sha256=sha256(ck))
 
 
 def train_head(feats, conf, targets, dev_mask, seed=SEED, epochs=400):
@@ -228,7 +249,8 @@ def run(args):
     require("A40" in gpu or args.allow_other_gpu, f"Expected an A40, got {gpu}")
     out = args.output / ("heldout" if heldout else "calibration")
     require(not out.exists(), f"{out} exists; each phase runs once")
-    code_sha = {p.name: sha256(p) for p in (Path(__file__), Path(__file__).with_name("router_suite.py"))}
+    code_sha = {p.name: sha256(p) for p in (Path(__file__), Path(__file__).with_name("router_suite.py"),
+                                            Path(__file__).with_name("router_ablation.py"))}
     engines_json = json.loads((args.stage_a / "engines.json").read_text())
     names = [m["model"] for m in engines_json["engines"]]
     require(len(names) == 8 and REFERENCE in names and FIRST in names, "Stage A must hold all eight engines")
@@ -424,6 +446,26 @@ def run(args):
                                                          correct[j, role == (1 if not heldout else 2)]) for j in range(9)}
     log(event="router", parity=parity, accuracy=100 * float(correct[OWN].mean()), head_auroc=head_auroc)
 
+    # ---- router ablation (40k pretraining vs architecture vs correctness-only training); fit on dev only
+    from hpc import router_ablation as RA
+    t_ck = args.output / "router" / f"tinycnn-pre40k-s{SEED}.pt"
+    require(t_ck.exists(), f"TinyCNN checkpoint missing: {t_ck} (run --phase train)")
+    tiny = RA.tiny_net().cuda().eval()
+    tiny.load_state_dict(torch.load(t_ck, map_location="cpu", weights_only=False)["state"], strict=True)
+    abl_path = (args.output / "calibration" / "ablation.pt") if not heldout else Path(lock["ablation"])
+    if heldout:
+        r3k = np.zeros(n, bool)
+    else:
+        r3k = np.concatenate([np.full(len(p_), i == DEV_ROLES.index("router_train")) for i, p_ in enumerate(parts)])
+    ablation, abl_state = RA.run_ablation(
+        images, labels, bank_correct, dict(dev8k=role == 0, r3k=r3k), role == (1 if not heldout else 2), fused, tiny,
+        head_net, mu, sd, names, BATCHES, saved=(torch.load(abl_path, map_location="cpu", weights_only=False) if heldout else None),
+        train_head=train_head)
+    if not heldout:
+        torch.save(abl_state, abl_path)
+    files[str(t_ck)] = sha256(t_ck); files[str(abl_path)] = sha256(abl_path)
+    log(event="ablation", **{k: dict(mean_auroc=v["mean_auroc"], mean_brier=v["mean_brier"]) for k, v in ablation["routers"].items()})
+
     # ---- cost table (calibration) or the locked one
     backend = type("B", (), {})()
     backend.stream, backend.prep128, backend.prep32 = stream, prep128, prep32
@@ -496,6 +538,18 @@ def run(args):
         for g in GRID["class-strength"]:
             ch = np.array([next(o for o in order_b1 if T[c, o] >= T[c, ref] - g["margin"] - 1e-12) for c in range(100)])
             fit["class-strength"][str(g["margin"])] = ch.tolist()
+        bank_order = [j for j in order_b1 if j != OWN]
+        fit["jump-good-enough"] = {}
+        for k_ in sorted({g["keep"] for g in GRID["jump-good-enough"]}):
+            t = threshold(confs[mnl][dev], 1 - k_)
+            Tj, nj = class_table(correct[:8], preds[mnl], dev & (confs[mnl] < t), shrink=SHRINK)
+            for m_ in sorted({g["margin"] for g in GRID["jump-good-enough"]}):
+                ch = good_enough_choice(Tj, bank_order, m_)
+                fit["jump-good-enough"][f"{k_}/{m_}"] = dict(t=t, choice=ch.tolist(),
+                                                             classes_per_model={names[j]: int((ch == j).sum()) for j in range(8)})
+            log(event="fit-good-enough", keep=k_, images_per_class_median=float(np.median(nj)),
+                classes={m_: fit["jump-good-enough"][f"{k_}/{m_}"]["classes_per_model"]
+                         for m_ in sorted({g["margin"] for g in GRID["jump-good-enough"]})})
         r18 = names.index("resnet18")
         fit["chain3"] = {}
         for g in GRID["chain3"]:
@@ -515,6 +569,12 @@ def run(args):
                     pol = dict(family="head-8way", margin=g["margin"], order=order_b1, name=f"margin={g['margin']}")
                 elif fam == "class-strength":
                     pol = dict(family="class-strength", choice=fit["class-strength"][str(g["margin"])], name=f"margin={g['margin']}")
+                elif fam == "jump-good-enough":
+                    f_ = fit["jump-good-enough"][f"{g['keep']}/{g['margin']}"]
+                    pol = dict(family="jump-class", first=mnl, t=f_["t"], choice=f_["choice"], verify=False,
+                               name=f"keep={g['keep']}, margin={g['margin']}")
+                elif fam == "head-batch":
+                    pol = dict(family="head-batch", margin=g["margin"], order=order_b1, name=f"batch margin={g['margin']}")
                 elif fam == "chain3":
                     t1, t2 = fit["chain3"][f"{g['s1']}/{g['s2']}"]
                     pol = dict(family="chain3", first=r18, mid=mnl, t1=t1, t2=t2, name=f"R18 {g['s1']}, MNv3-L {g['s2']}")
@@ -538,7 +598,7 @@ def run(args):
                     shares = np.zeros(9)
                     for bt in draws:
                         calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl)
-                        got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or fam == "fixed")
+                        got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
                         accs.append(100 * got.mean()); rnds.append(100 * rnd.mean())
                         shares += np.bincount(lab.ravel(), minlength=9) / lab.size
                         for o in OBJECTIVES:
@@ -584,7 +644,7 @@ def run(args):
                 arms.setdefault(nm, Lk["policy"]); keys_of.setdefault(nm, []).append(key)
         for nm, pol in arms.items():
             calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl)
-            got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] == "fixed")
+            got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
             refc = correct[ref][bt].astype(float)
             offline.append(dict(batch=b, arm=nm, locks=keys_of.get(nm, []), accuracy=100 * float(got.mean()),
                                 gap_pp=100 * float(got.mean() - refc.mean()),
@@ -652,13 +712,14 @@ def run(args):
                   fixed_accuracy={nm: 100 * float(correct[j, eval_idx].mean()) for j, nm in enumerate(names + ["router own answer"])},
                   router=dict(ck["meta"], parity=parity, head_auroc=head_auroc),
                   vram=dict(free_gib=free / 2 ** 30, total_gib=total / 2 ** 30, loads_evictions=0),
-                  locked=locked, calibration=cal_info, offline=offline, timing=agg, timing_raw=timing, pad=args.pad)
+                  locked=locked, calibration=cal_info, ablation=ablation, offline=offline, timing=agg, timing_raw=timing, pad=args.pad)
     write(out / f"routers2_{args.phase}.json", result)
     (out / f"routers2_{args.phase}.md").write_text(markdown(result) + "\n")
     (out / "partial.json").unlink(missing_ok=True)
     if not heldout:
         write(out / "lock.json", dict(phase="calibration", test_evaluated=False, code_sha256=code_sha, locked=locked, cost_table=table,
-                                      router_engine=str(eng_path), head=str(head_path), router_checkpoint=str(r_ck), files=files, models=names,
+                                      router_engine=str(eng_path), head=str(head_path), ablation=str(abl_path),
+                                      tiny_checkpoint=str(t_ck), router_checkpoint=str(r_ck), files=files, models=names,
                                       pad=args.pad, job=os.environ.get("SLURM_JOB_ID")))
     print(markdown(result), flush=True)
 
@@ -691,6 +752,9 @@ def markdown(res):
         acc = f"{r['served_accuracy']:.2f}% | {r['mismatch']}" if "served_accuracy" in r else "- | -"
         L.append(f"| {r['batch']} | {r['arm']} | {r['latency_ms']:.3f} ({r['latency_p90_ms']:.3f}) ms | {r['ms_per_image']:.4f} | "
                  f"{'-' if e is None else f'{e:.2f}'} | {r['latency_saving_pct']:+.1f}% | {r['p90_saving_pct']:+.1f}% | {es} | {acc} |")
+    if res.get("ablation"):
+        from hpc.router_ablation import markdown as abl_md
+        L += ["", abl_md(res["ablation"], "Router ablation: 40k pretraining vs architecture (bank P(correct) on this split)")]
     L += ["", "'served != offline' counts images whose served answer differs from the batch-128 replay; fixed ResNet101 shows the "
               "same effect (TensorRT FP16 kernels differ per batch profile), so small counts are not routing errors."]
     return "\n".join(L)

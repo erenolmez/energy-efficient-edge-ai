@@ -9,7 +9,7 @@
 #SBATCH --partition=gpu_a40_ext
 #SBATCH --requeue
 # Job 5, overnight routers on the A40 (hpc/a40_routers2.py), one phase per job:
-#   sbatch ... hpc/a40_routers2.sbatch train      ResNet8x2 router on the 40k classifier_train images (GPU, minutes)
+#   sbatch ... hpc/a40_routers2.sbatch train      ResNet8x2 router + TinyCNN (ablation) on the 40k classifier_train images (GPU, minutes)
 #   sbatch ... hpc/a40_routers2.sbatch calibrate  dev fit + measured cost table + lock on router_calibration 2k
 #   sbatch ... hpc/a40_routers2.sbatch heldout    official test set, once, only with the lock
 # Resumable after a node failure (--requeue): a finished phase is skipped, a half-written one restarts.

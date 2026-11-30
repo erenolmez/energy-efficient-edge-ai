@@ -24,7 +24,7 @@ import numpy as np
 from hpc.a40_serving import make_stream, summarize_times
 from hpc.a40_cascades import accuracy_and_random, boot_ci, resnet8_model, SHORT
 from hpc.a40_routers2 import router_net, head_net, fused_net
-from hpc.router_suite import OWN, simulate2, Executor, measure_serial
+from hpc.router_suite import OWN, BATCH_LEVEL, simulate2, Executor, measure_serial
 
 NAMES = ["resnet18", "resnet34", "resnet50", "resnet101", "mobilenetv3_small", "mobilenetv3_large",
          "efficientnet_b0", "shufflenetv2_x1_0"]
@@ -38,7 +38,8 @@ DEFAULT_CIFAR = REPO.parent / "brand_new_pearl" / "data"
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--locks", type=Path, required=True,
-                   help="folder with cascades_lock.json, resnet8-s42.pt, routers2_lock.json, resnet8w2-s42.pt, head.pt")
+                   help="folder with cascades_lock.json, resnet8-s42.pt, routers2_lock.json, resnet8w2-s42.pt, head.pt, "
+                        "tinycnn-pre40k-s42.pt, ablation.pt")
     p.add_argument("--bank-json", type=Path, default=DEFAULT_BANK_JSON)
     p.add_argument("--bank-dir", type=Path, default=DEFAULT_BANK_DIR)
     p.add_argument("--cifar", type=Path, default=DEFAULT_CIFAR)
@@ -147,6 +148,20 @@ def main(argv=None):
     # ---- the locked policies per B (fallbacks are fixed ResNet101 and add no arm)
     locked = [("job4 " + k, v) for k, v in lock1["locked"].items()] + [("job5 " + k, v) for k, v in lock2["locked"].items()]
     out.mkdir(parents=True)
+
+    # ---- router ablation (A40-fitted heads and nets, nothing refitted): AUROC/Brier on test + PC latency
+    ablation = None
+    if (args.locks / "ablation.pt").exists():
+        from hpc import router_ablation as RA
+        tiny = RA.tiny_net().to(dev).eval()
+        tiny.load_state_dict(torch.load(args.locks / "tinycnn-pre40k-s42.pt", map_location="cpu", weights_only=False)["state"])
+        ablation, _ = RA.run_ablation(images, labels, correct[:8], {}, np.ones(n, bool), fused, tiny, head_net, mu, sd,
+                                      NAMES, args.batches,
+                                      saved=torch.load(args.locks / "ablation.pt", map_location="cpu", weights_only=False))
+        (out / "router_ablation.md").write_text(RA.markdown(ablation, f"Router ablation on the PC ({gpu}), test set follow-up") + "\n")
+        print(RA.markdown(ablation, "Router ablation"), flush=True)
+    else:
+        print("No ablation.pt in --locks: router ablation skipped", flush=True)
     srng, brng = np.random.default_rng(args.seed + 1), np.random.default_rng(args.seed + 3)
     offline, timing = [], []
     for b in args.batches:
@@ -164,7 +179,7 @@ def main(argv=None):
         for nm, pol in arms.items():
             _, lab = simulate2(pol, bt, preds, confs, P, ref, mnl)
             labs[nm] = lab
-            got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in ("fixed", "batch-rerun"))
+            got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
             refc = correct[ref][bt].astype(float)
             offline.append(dict(batch=b, arm=nm, locks=keys_of.get(nm, []), accuracy=100 * float(got.mean()),
                                 gap_pp=100 * float(got.mean() - refc.mean()),
@@ -220,7 +235,7 @@ def main(argv=None):
                 r["energy_saving_pct"] = 100 * (1 - r["energy_mj_per_image"] / refrow["energy_mj_per_image"])
         agg += made
     res = dict(label="PC (laptop GPU) follow-up on the already-seen CIFAR-100 test set; A40-locked policies, not re-locked on PC costs",
-               gpu=gpu, fixed_accuracy=fixed_acc, offline=offline, timing=agg, timing_raw=timing)
+               gpu=gpu, fixed_accuracy=fixed_acc, ablation=ablation, offline=offline, timing=agg, timing_raw=timing)
     (out / "pc_locked_test.json").write_text(json.dumps(res, indent=1, default=float))
     off = {(o["batch"], o["arm"]): o for o in offline}
     L = [f"# A40-locked routers on the PC ({gpu}): test set follow-up", "", res["label"] + ".", "",
