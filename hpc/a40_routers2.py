@@ -269,7 +269,7 @@ def run(args):
     from hpc.clean_protocol import validate_split
     from hpc.scratch_recipes import make_plan
 
-    heldout = args.phase in ("heldout", "family-locks")
+    heldout = args.phase in ("heldout", "family-locks", "tiny-trt")
     extra = args.phase in ("family-locks", "tiny-trt")   # test-set follow-up of every family's own lock not already timed
     tiny_trt = args.phase == "tiny-trt"        # the same TinyCNN locks, re-timed with TensorRT FP16 router engines
     require(os.environ.get("SLURM_JOB_ID"), "Run on a Slurm allocation, not a login node")
