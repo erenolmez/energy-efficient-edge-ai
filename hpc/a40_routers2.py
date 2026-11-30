@@ -48,7 +48,7 @@ from hpc.a40_serving import make_stream, require, sha256, summarize_times, write
 from hpc.a40_cascades import (threshold, class_table, accuracy_and_random, pad_size, boot_ci, lock_choice,
                               BATCHES, OBJECTIVES, REFERENCE, FIRST, MAX_BATCH, SIZE, STATIC, BUDGET_PP,
                               DEV_ROLES, CAL_ROLE, SHRINK, SHORT)
-from hpc.router_suite import OWN, BATCH_LEVEL, REMOVED_FAMILIES, good_enough_choice, simulate2, request_cost2, Executor, measure_serial
+from hpc.router_suite import OWN, BATCH_LEVEL, REMOVED_FAMILIES, first_of, good_enough_choice, simulate2, request_cost2, Executor, measure_serial
 
 SEED = 42
 EPOCHS = 60
@@ -309,6 +309,13 @@ def run(args):
         require(len(ds) == 10000, "Expected the official 10k CIFAR-100 test set")
         images, labels = np.ascontiguousarray(ds.data), np.asarray(ds.targets, int)
         role = np.full(len(labels), 2)
+        if extra:   # the TinyCNN routers are locked here, on router_calibration 2k (same draws as the main lock)
+            dtr = CIFAR100(args.data, train=True, download=False)
+            validate_split(split, dtr.targets)
+            ci_ = np.asarray(split["indices"][CAL_ROLE])
+            images = np.ascontiguousarray(np.concatenate([dtr.data[ci_], images]))
+            labels = np.concatenate([np.asarray(dtr.targets, int)[ci_], labels])
+            role = np.concatenate([np.full(len(ci_), 1), role])
     else:
         ds = CIFAR100(args.data, train=True, download=False)  # never the test set here
         validate_split(split, ds.targets)
@@ -505,11 +512,55 @@ def run(args):
         files[str(t_ck)] = sha256(t_ck); files[str(abl_path)] = sha256(abl_path)
         log(event="ablation", **{k: dict(mean_auroc=v["mean_auroc"], mean_brier=v["mean_brier"]) for k, v in ablation["routers"].items()})
 
+    Pd = {"r8w2": P}                                        # P(correct) per 109-column router key
+    TR = {}
+    if extra:   # TinyCNN routers as full routers (same 109-column layout; e2e nets have no own answer)
+        from hpc import router_ablation as RA
+        t_ck = args.output / "router" / f"tinycnn-pre40k-s{SEED}.pt"
+        abl = torch.load(Path(lock["ablation"]), map_location="cpu", weights_only=False)
+        tiny = RA.tiny_net().cuda().eval()
+        tiny.load_state_dict(torch.load(t_ck, map_location="cpu", weights_only=False)["state"], strict=True)
+        th = head_net(RA.TINY_DIM).cuda().eval(); th.load_state_dict(abl["tiny_head"])
+        TR["tinypre"] = fused_net(tiny, th).cuda().eval()
+
+        class E2E(torch.nn.Module):
+            def __init__(self, net):
+                super().__init__(); self.net = net
+
+            def forward(self, x):
+                p8 = self.net(x).float().sigmoid()
+                z = torch.zeros(len(x), 100, device=x.device)
+                return torch.cat([z, p8, torch.zeros(len(x), 1, device=x.device)], 1)
+
+        for key, sk in (("tiny8k", "tinycnn-e2e-dev8k"), ("tiny3k", "tinycnn-e2e-3k")):
+            net_ = RA.tiny_net(outputs=8).cuda().eval(); net_.load_state_dict(abl[sk])
+            TR[key] = E2E(net_).cuda().eval()
+        with torch.inference_mode(), torch.cuda.stream(stream):
+            for key, mdl in TR.items():
+                pk, ck_, Pk = np.zeros(n, np.int64), np.zeros(n), np.zeros((n, 9))
+                for a in range(0, n, MAX_BATCH):
+                    h = host_all[a:a + MAX_BATCH]
+                    raw = raw_dev[:len(h)]
+                    raw.copy_(h, non_blocking=True)
+                    with torch.autocast("cuda", dtype=torch.float16):
+                        o = mdl(prep32(raw)).float()
+                    c_, p_ = o[:, :100].softmax(1).max(1)
+                    pk[a:a + len(h)] = p_.cpu().numpy(); ck_[a:a + len(h)] = c_.cpu().numpy(); Pk[a:a + len(h)] = o[:, 100:109].cpu().numpy()
+                preds[key], confs[key], Pd[key] = pk, ck_, Pk
+            stream.synchronize()
+        log(event="tiny_routers", auroc_test={k: float(np.mean([auroc(Pd[k][role == 2, j], bank_correct[j, role == 2]) for j in range(8)]))
+                                              for k in Pd})
+
     # ---- cost table (calibration) or the locked one
     backend = type("B", (), {})()
     backend.stream, backend.prep128, backend.prep32 = stream, prep128, prep32
     backend.bank = lambda j, x: E[j](x)
-    backend.router = lambda key, x32: RW(x32)
+    def _router(key, x32):
+        if key == "r8w2":
+            return RW(x32)
+        with torch.autocast("cuda", dtype=torch.float16):     # TinyCNN routers: PyTorch FP16 (no TensorRT engine)
+            return TR[key](x32)
+    backend.router = _router
     ex0 = Executor(backend, ref, mnl, MAX_BATCH)
     rng = np.random.default_rng(args.seed)
 
@@ -519,7 +570,18 @@ def run(args):
         return [1000 * float(np.median(t)), e / len(t)]
 
     if heldout:
-        table = lock["cost_table"]
+        table = json.loads(json.dumps(lock["cost_table"]))
+        if extra:
+            with torch.inference_mode(), torch.cuda.stream(stream):
+                raw_dev.copy_(host_all[:MAX_BATCH])
+            stream.synchronize()
+            for b in BATCHES:
+                for key in TR:
+                    def step(key=key):
+                        raw = raw_dev[:b]; raw.copy_(host_all[:b], non_blocking=True)
+                        ex0._first(key, raw, prep128(raw), b)
+                    table["first"].setdefault(key, {})[str(b)] = window(step, 1.0, 0.2)
+                log(event="cost_first_tiny", batch=b, **{k: table["first"][k][str(b)][0] for k in list(TR) + ["r8w2"]})
     else:
         table = dict(first={}, sub={}, sub_pad={}, note="per request / per call: [median ms, mean mJ]")
         with torch.inference_mode(), torch.cuda.stream(stream):
@@ -564,6 +626,13 @@ def run(args):
         if pol["family"] == "fixed":                     # a fixed model: its plain pipeline
             return fixed_cost(int(pol["model"]), b, o) / b
         return sum(request_cost2(c, b, tab, o) for c in calls) / len(calls) / b
+
+    def corr_for(pol):
+        """9 x n correctness with row OWN = the answering router's own answer (TinyCNN routers differ from r8w2)."""
+        k = first_of(pol, mnl)
+        if isinstance(k, str) and k not in ("r8", "r8w2"):
+            return np.concatenate([correct[:8], (preds[k] == labels)[None]], 0)
+        return correct
 
     order_b1 = [OWN] + [int(j) for j in np.argsort([table["first"][f"fixed{j}"]["1"][0] for j in range(8)], kind="stable")]
 
@@ -641,7 +710,7 @@ def run(args):
                     accs, rnds, cost = [], [], {o: [] for o in OBJECTIVES}
                     shares = np.zeros(9)
                     for bt in draws:
-                        calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl, Q)
+                        calls, lab = simulate2(pol, bt, preds, confs, Pd, ref, mnl, Q)
                         got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
                         accs.append(100 * got.mean()); rnds.append(100 * rnd.mean())
                         shares += np.bincount(lab.ravel(), minlength=9) / lab.size
@@ -673,6 +742,62 @@ def run(args):
         fams = sorted({r["family"] for r in grid} - {"fixed"} - set(REMOVED_FAMILIES))
         own = family_own_locks(grid, lock["locked"], fams, BATCHES)
         locked, cal_info = {k: v for k, v in own.items() if not v["selected"]}, dict(family_own=own)
+        # TinyCNN routers as full head routers: per-image (head-8way) and one model per request (head-batch),
+        # margins as for ResNet8x2, locked on router_calibration 2k exactly like the main lock (+ family-own)
+        tiny_grid, cands_all = [], {}
+        ci = np.flatnonzero(role == 1)
+        crng = np.random.default_rng(args.seed + 11)
+        bank_order = [j for j in order_b1 if j != OWN]
+        for b in BATCHES:
+            draws = [ci[make_stream(len(ci), b, crng)[0]] for _ in range(1 if b == 1 else args.draws)]
+            rows_b = {}
+            pols = [("fixed", dict(family="fixed", model=j, name=f"fixed {names[j]}")) for j in range(8)]
+            for key in TR:
+                order = order_b1 if key == "tinypre" else bank_order
+                for g in GRID["head-8way"]:
+                    pols.append((f"{key} head-8way", dict(family="head-8way", router=key, margin=g["margin"], order=order,
+                                                          name=f"{key} margin={g['margin']}")))
+                for g in GRID["head-batch"]:
+                    pols.append((f"{key} head-batch", dict(family="head-batch", router=key, margin=g["margin"], order=order,
+                                                           name=f"{key} batch margin={g['margin']}")))
+            for fam, pol in pols:
+                pol["suite_family"] = fam
+                accs, rnds, cost = [], [], {o: [] for o in OBJECTIVES}
+                shares = np.zeros(9)
+                for bt in draws:
+                    calls, lab = simulate2(pol, bt, preds, confs, Pd, ref, mnl, Q)
+                    got, rnd = accuracy_and_random(corr_for(pol), bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
+                    accs.append(100 * got.mean()); rnds.append(100 * rnd.mean())
+                    shares += np.bincount(lab.ravel(), minlength=9) / lab.size
+                    for o in OBJECTIVES:
+                        cost[o].append(cost_of(pol, calls, b, o))
+                row = dict(batch=b, family=fam, policy=pol, acc=float(np.mean(accs)), random_acc=float(np.mean(rnds)),
+                           cost={o: float(np.mean(cost[o])) for o in OBJECTIVES}, shares=(shares / len(draws)).tolist())
+                row["lift_pp"] = row["acc"] - row["random_acc"]
+                row["saving_pct"] = {o: 100 * (1 - row["cost"][o] * b / fixed_cost(ref, b, o)) for o in OBJECTIVES}
+                rows_b.setdefault(fam, []).append(row)
+            ref_row = next(r for r in rows_b["fixed"] if r["policy"]["model"] == ref)
+            for fam, rs in rows_b.items():
+                for r in rs:
+                    r["gap_pp"] = r["acc"] - ref_row["acc"]
+                if fam != "fixed":
+                    tiny_grid += rs
+            main_t = {}
+            for fam in rows_b:
+                if fam == "fixed":
+                    continue
+                for o in OBJECTIVES:
+                    for target, budget in (("budget", BUDGET_PP), ("no-loss", 0.0)):
+                        best = lock_choice(rows_b[fam] + rows_b["fixed"], ref_row["acc"], o, budget) or ref_row
+                        main_t[f"{fam}|{b}|{o}|{target}"] = dict(
+                            family=fam, batch=b, objective=o, target=target, fallback=best["family"] == "fixed",
+                            policy=best["policy"], cal_acc=best["acc"], cal_gap_pp=best["gap_pp"], cal_lift_pp=best["lift_pp"],
+                            predicted_saving_pct=best["saving_pct"][o], shares=best["shares"])
+            own_t = family_own_locks(tiny_grid, main_t, sorted(f for f in rows_b if f != "fixed"), [b])
+            locked.update(main_t)
+            locked.update({k: v for k, v in own_t.items() if not v["selected"]})
+        cal_info["tiny_grid"] = tiny_grid
+        log(event="tiny_locks", arms=sum(1 for k in locked if k.split("|")[0].startswith("tiny")))
         log(event="family_locks", arms=len(locked), selected_already_timed=sum(v["selected"] for v in own.values()))
     else:
         locked, cal_info = lock["locked"], None
@@ -696,8 +821,8 @@ def run(args):
                     nm += " [not selected" + ("" if Lk.get("within_budget", True) else "; outside 1 pp on cal") + "]"
                 arms.setdefault(nm, Lk["policy"]); keys_of.setdefault(nm, []).append(key)
         for nm, pol in arms.items():
-            calls, lab = simulate2(pol, bt, preds, confs, P, ref, mnl, Q)
-            got, rnd = accuracy_and_random(correct, bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
+            calls, lab = simulate2(pol, bt, preds, confs, Pd, ref, mnl, Q)
+            got, rnd = accuracy_and_random(corr_for(pol), bt, lab, b == 1 or pol["family"] in BATCH_LEVEL)
             refc = correct[ref][bt].astype(float)
             offline.append(dict(batch=b, arm=nm, locks=keys_of.get(nm, []), accuracy=100 * float(got.mean()),
                                 gap_pp=100 * float(got.mean() - refc.mean()),
@@ -733,7 +858,9 @@ def run(args):
                 if pl is not None:
                     row["served_accuracy"] = 100 * float((served == labels[bt]).mean())
                     lab = pl[1]
-                    exp = np.where(lab == OWN, preds["r8w2"][bt], np.take_along_axis(np.stack([preds[j][bt] for j in range(8)] + [preds["r8w2"][bt]]), lab[None], 0)[0])
+                    ok_ = first_of(pl[0], mnl)
+                    ok_ = ok_ if isinstance(ok_, str) and ok_ != "r8" else "r8w2"
+                    exp = np.where(lab == OWN, preds[ok_][bt], np.take_along_axis(np.stack([preds[j][bt] for j in range(8)] + [preds["r8w2"][bt]]), lab[None], 0)[0])
                     row["served_vs_offline_mismatch"] = int((served != exp).sum())
                 timing.append(row); log(event="timing", **row)
         write(out / "partial.json", dict(timing=timing, offline=offline))
@@ -790,7 +917,7 @@ def markdown(res):
     if cal.get("family_own") or cal.get("locked"):
         L += ["## Calibration lock (router_calibration 2k)", "",
               "| B | family | objective | target | locked setting | cal gap | cal lift | predicted saving | shares |", "|---|---|---|---|---|---|---|---|---|"]
-        for v in (cal.get("locked") or cal["family_own"]).values():
+        for v in (cal.get("locked") or res["locked"]).values():
             st = ("FALLBACK " if v["fallback"] else "") + v["policy"]["name"]
             if v["target"] == "family-own":
                 st += (" (selected)" if v["selected"] else " (not selected)") + ("" if v["within_budget"] else ", outside 1 pp")

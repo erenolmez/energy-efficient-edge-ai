@@ -53,7 +53,7 @@ def first_of(pol, mnl):
     if fam == "greedy":
         return pol.get("router", "r8w2")
     if fam in ("head-8way", "class-strength", "head-batch", "class-batch"):
-        return "r8w2"
+        return pol.get("router", "r8w2")          # any 109-column router (ResNet8x2 or a TinyCNN variant)
     return int(pol.get("first", mnl))
 
 
@@ -136,7 +136,7 @@ def decide2(pol, L, ref, mnl):
 def resolve2(first, groups, direct, verify, esc2, first_pred, gpred, gconf, ref):
     """Final ResNet101 mask and the answering model of every image (OWN = r8w2's own answer)."""
     r = np.asarray(direct, bool).copy()
-    lab0 = first if isinstance(first, (int, np.integer)) else (OWN if first == "r8w2" else -1)
+    lab0 = first if isinstance(first, (int, np.integer)) else (-1 if first == "r8" else OWN)
     label = np.full(len(r), lab0)
     for m, idx in groups.items():
         label[idx] = m
@@ -155,6 +155,8 @@ def local_outputs(first, ix, preds, confs, P, pol=None, Q=None):
     if pol is not None and pol["family"] == "class-batch":
         require(Q is not None, "class-batch needs the router class probabilities Q")
         return dict(conf=confs[first][ix], pred=preds[first][ix], P=np.asarray(Q)[ix] @ np.asarray(pol["table"], float))
+    if isinstance(P, dict):                      # one P matrix per router key
+        P = P.get(first)
     return dict(conf=confs[first][ix], pred=preds[first][ix], P=None if P is None else P[ix])
 
 
@@ -213,7 +215,7 @@ class Executor:
 
     def _first(self, first, raw, x, b, table=None):
         t = self.t
-        if first in ("r8", "r8w2"):
+        if isinstance(first, str):
             out = self.be.router(first, self.be.prep32(raw)).float()
             q = out[:, :100].softmax(1)
             c, p = q.max(1)
@@ -222,7 +224,7 @@ class Executor:
                 if key not in self.tables:
                     self.tables[key] = t.tensor(np.asarray(table, np.float32), device="cuda")
                 self.P_h[:b].copy_(q @ self.tables[key], non_blocking=True)
-            elif first == "r8w2":
+            elif first != "r8":
                 self.P_h[:b].copy_(out[:, 100:109], non_blocking=True)
         else:
             c, p = self.be.bank(first, x).float().softmax(1).max(1)
@@ -230,7 +232,7 @@ class Executor:
         self.pred_h[:b].copy_(p, non_blocking=True)
         self.be.stream.synchronize()
         L = dict(conf=self.conf_h[:b].numpy().copy(), pred=self.pred_h[:b].numpy().copy(),
-                 P=self.P_h[:b].numpy().copy() if first == "r8w2" else None)
+                 P=self.P_h[:b].numpy().copy() if isinstance(first, str) and first != "r8" else None)
         ans = p if first != "r8" else t.empty(b, dtype=t.int64, device="cuda")
         return L, ans
 
