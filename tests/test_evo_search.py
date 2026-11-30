@@ -79,3 +79,32 @@ class EvoSearchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PertinenceTests(unittest.TestCase):
+    def test_nondominated_and_rank(self):
+        cost = [1.0, 0.5, 0.5, 0.2, 0.9]
+        gap = [0.0, -0.5, -1.0, -3.0, -0.1]
+        self.assertEqual(sorted(ES.nondominated(cost, gap)), [0, 1, 3, 4])
+        self.assertEqual(ES.pareto_rank(cost, gap).tolist(), [0, 0, 1, 0, 0])
+
+    def test_train_head_tradeoff(self):
+        feats, correct, bt = synthetic()
+        Sr = ES.pool(feats, bt, "mean"); S = (Sr - Sr.mean(0)) / Sr.std(0)
+        A = ES.batch_accuracy(correct, bt); cost = np.array([0.2, 0.5, 1.0])
+        prob = ES.Problem(S, A, cost, 2, 0.0)
+        acc_first = ES.train_head(S, A, cost, 2, np.array([-2.0, 2.0, 0.0, 0.0, -4.0, 0.0, 0.0]))
+        cheap_first = ES.train_head(S, A, cost, 2, np.array([1.0, -1.0, 1.0, 0.0, -4.0, 0.0, 0.0]))
+        _, g1, c1 = prob.evaluate(acc_first[None]); _, g2, c2 = prob.evaluate(cheap_first[None])
+        self.assertGreater(g1[0], g2[0]); self.assertGreater(c1[0], c2[0])
+
+    def test_pertinence_ga_front(self):
+        feats, correct, bt = synthetic(n=6000)
+        bt = bt[np.random.default_rng(1).permutation(len(bt))]       # train and fitness requests from one distribution
+        Sr = ES.pool(feats, bt, "mean"); S = (Sr - Sr.mean(0)) / Sr.std(0)
+        A = ES.batch_accuracy(correct, bt); cost = np.array([0.2, 0.5, 1.0])
+        h = len(S) // 2
+        archive, front = ES.pertinence_ga(S[:h], A[:h], S[h:], A[h:], cost, 2, popsize=6, generations=3, steps=100)
+        self.assertEqual(len(archive), 6 + 2 * 4)
+        pts = [(archive[i]["rel_cost"], archive[i]["gap_pp"]) for i in front]
+        self.assertTrue(any(c < 0.9 and g >= -1.0 for c, g in pts), pts)
