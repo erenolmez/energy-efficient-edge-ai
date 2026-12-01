@@ -52,7 +52,7 @@ def first_of(pol, mnl):
         return "r8"
     if fam == "greedy":
         return pol.get("router", "r8w2")
-    if fam in ("head-8way", "class-strength", "head-batch", "class-batch"):
+    if fam in ("head-8way", "class-strength", "head-batch", "class-batch", "class-8way"):
         return pol.get("router", "r8w2")          # any 109-column router (ResNet8x2 or a TinyCNN variant)
     return int(pol.get("first", mnl))
 
@@ -119,8 +119,8 @@ def decide2(pol, L, ref, mnl):
             direct[:] = True
         elif o != OWN:
             groups[o] = np.arange(b)
-    elif fam in ("head-8way", "class-strength"):
-        if fam == "head-8way":
+    elif fam in ("head-8way", "class-strength", "class-8way"):
+        if fam in ("head-8way", "class-8way"):
             ch = option_choice(np.asarray(L["P"], float), pol["order"], ref, pol["margin"])
         else:
             ch = np.asarray(pol["choice"])[np.asarray(L["pred"])]
@@ -152,7 +152,7 @@ def resolve2(first, groups, direct, verify, esc2, first_pred, gpred, gconf, ref)
 def local_outputs(first, ix, preds, confs, P, pol=None, Q=None):
     """First-stage outputs of one request from the global arrays. preds/confs: dict key -> (n,).
     class-batch: P = router class probabilities Q (n x 100) times the policy's class table (100 x 9)."""
-    if pol is not None and pol["family"] == "class-batch":
+    if pol is not None and pol["family"] in ("class-batch", "class-8way"):
         require(Q is not None, "class-batch needs the router class probabilities Q")
         return dict(conf=confs[first][ix], pred=preds[first][ix], P=np.asarray(Q)[ix] @ np.asarray(pol["table"], float))
     if isinstance(P, dict):                      # one P matrix per router key
