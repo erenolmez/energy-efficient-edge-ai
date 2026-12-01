@@ -1,0 +1,184 @@
+[
+ {
+  "batch": 16,
+  "arm": "fixed ResNet101",
+  "latency_ms": 23.120249999919906,
+  "lat_range": [
+   21.668649999355694,
+   24.10364999968806
+  ],
+  "lat_saving_pct": 0.0,
+  "energy_mj_img": 107.31982421875,
+  "energy_saving_pct": 0.0,
+  "served_acc": 83.0078125,
+  "mismatch": null
+ },
+ {
+  "batch": 16,
+  "arm": "r8w2/A-spectral-conf10 batch delta=0.025",
+  "latency_ms": 24.048949999723845,
+  "lat_range": [
+   23.61274999975649,
+   25.97105000040756
+  ],
+  "lat_saving_pct": -4.0168250767494085,
+  "energy_mj_img": 107.916015625,
+  "energy_saving_pct": -0.5555277513638046,
+  "served_acc": 82.861328125,
+  "mismatch": 0
+ },
+ {
+  "batch": 16,
+  "arm": "cascade lock (cascade escalate=0.05)",
+  "latency_ms": 33.604550000291056,
+  "lat_range": [
+   32.98295000058715,
+   33.67600000001403
+  ],
+  "lat_saving_pct": -45.34682799886449,
+  "energy_mj_img": 58.93701171875,
+  "energy_saving_pct": 45.082828687252885,
+  "served_acc": 83.154296875,
+  "mismatch": null
+ },
+ {
+  "batch": 16,
+  "arm": "tiny/A-superclass20 batch delta=0.025",
+  "latency_ms": 23.417499999595748,
+  "lat_range": [
+   22.31195000013031,
+   24.986449999687466
+  ],
+  "lat_saving_pct": -1.2856694874703756,
+  "energy_mj_img": 95.16943359375,
+  "energy_saving_pct": 11.32166467234782,
+  "served_acc": 82.71484375,
+  "mismatch": 2
+ },
+ {
+  "batch": 32,
+  "arm": "r8w2/B-d0.0 batch t=0.37",
+  "latency_ms": 26.50420000009035,
+  "lat_range": [
+   25.36099999997532,
+   27.04890000040905
+  ],
+  "lat_saving_pct": -6.181168450687791,
+  "energy_mj_img": 42.166396103896105,
+  "energy_saving_pct": 0.8246426405577045,
+  "served_acc": 81.787109375,
+  "mismatch": 1
+ },
+ {
+  "batch": 32,
+  "arm": "fixed ResNet101",
+  "latency_ms": 24.961299999631592,
+  "lat_range": [
+   24.705400000129885,
+   27.162200000020675
+  ],
+  "lat_saving_pct": 0.0,
+  "energy_mj_img": 42.517009493670884,
+  "energy_saving_pct": 0.0,
+  "served_acc": 84.033203125,
+  "mismatch": null
+ },
+ {
+  "batch": 32,
+  "arm": "tiny/B-d0.05 batch t=0.66",
+  "latency_ms": 26.34799999941606,
+  "lat_range": [
+   26.11019999949349,
+   27.871499999946536
+  ],
+  "lat_saving_pct": -5.555399758045199,
+  "energy_mj_img": 39.43938253012048,
+  "energy_saving_pct": 7.238578160132681,
+  "served_acc": 82.568359375,
+  "mismatch": 3
+ },
+ {
+  "batch": 32,
+  "arm": "r8w2/A-superclass20 batch delta=0.025",
+  "latency_ms": 26.42180000020744,
+  "lat_range": [
+   26.0351000006267,
+   26.993899999979476
+  ],
+  "lat_saving_pct": -5.851057439305651,
+  "energy_mj_img": 39.83346036585366,
+  "energy_saving_pct": 6.311707149150969,
+  "served_acc": 82.080078125,
+  "mismatch": 2
+ },
+ {
+  "batch": 64,
+  "arm": "cascade lock (cascade escalate=0.4)",
+  "latency_ms": 35.283000000163156,
+  "lat_range": [
+   35.12680000039836,
+   38.29539999969711
+  ],
+  "lat_saving_pct": 29.26721208591998,
+  "energy_mj_img": 30.633549528301888,
+  "energy_saving_pct": 23.19704799128437,
+  "served_acc": 86.71875,
+  "mismatch": null
+ },
+ {
+  "batch": 64,
+  "arm": "tiny/B-d0.02 batch t=0.42",
+  "latency_ms": 48.988699999881646,
+  "lat_range": [
+   48.88759999994363,
+   53.65860000028988
+  ],
+  "lat_saving_pct": 1.7910232332257192,
+  "energy_mj_img": 33.731875,
+  "energy_saving_pct": 15.429076398884888,
+  "served_acc": 83.447265625,
+  "mismatch": 0
+ },
+ {
+  "batch": 64,
+  "arm": "cascade lock (cascade escalate=0.15)",
+  "latency_ms": 40.00864999989062,
+  "lat_range": [
+   37.06244999966657,
+   45.733300000392774
+  ],
+  "lat_saving_pct": 19.793573246100536,
+  "energy_mj_img": 29.04375,
+  "energy_saving_pct": 27.182916385766077,
+  "served_acc": 85.595703125,
+  "mismatch": null
+ },
+ {
+  "batch": 64,
+  "arm": "fixed ResNet101",
+  "latency_ms": 49.8821000001044,
+  "lat_range": [
+   46.72779999964405,
+   54.00510000072245
+  ],
+  "lat_saving_pct": 0.0,
+  "energy_mj_img": 39.885901162790695,
+  "energy_saving_pct": 0.0,
+  "served_acc": 84.765625,
+  "mismatch": null
+ },
+ {
+  "batch": 64,
+  "arm": "r8w2/A-kmeans-acc20 batch delta=0.025",
+  "latency_ms": 50.21854999995412,
+  "lat_range": [
+   49.50680000001739,
+   54.32665000034831
+  ],
+  "lat_saving_pct": -0.6744904481748248,
+  "energy_mj_img": 35.66654829545455,
+  "energy_saving_pct": 10.578557195223548,
+  "served_acc": 83.837890625,
+  "mismatch": 0
+ }
+]

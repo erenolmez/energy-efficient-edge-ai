@@ -1,0 +1,42 @@
+{"event": "gpu", "gpu": "NVIDIA GeForce RTX 2060", "bank": "8 resident"}
+{"event": "prewarm", "seconds": 34.3}
+{"event": "timing", "batch": 16, "arm": "fixed ResNet101", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "r8w2/A-spectral-conf10 batch delta=0.025", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "cascade lock (cascade escalate=0.05)", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "tiny/A-superclass20 batch delta=0.025", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "r8w2/A-spectral-conf10 batch delta=0.025", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "fixed ResNet101", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "tiny/A-superclass20 batch delta=0.025", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "cascade lock (cascade escalate=0.05)", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "cascade lock (cascade escalate=0.05)", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "tiny/A-superclass20 batch delta=0.025", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "r8w2/A-spectral-conf10 batch delta=0.025", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 16, "arm": "fixed ResNet101", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "r8w2/B-d0.0 batch t=0.37", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "fixed ResNet101", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "tiny/B-d0.05 batch t=0.66", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "r8w2/A-superclass20 batch delta=0.025", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "r8w2/A-superclass20 batch delta=0.025", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "fixed ResNet101", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "tiny/B-d0.05 batch t=0.66", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "r8w2/B-d0.0 batch t=0.37", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "r8w2/B-d0.0 batch t=0.37", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "fixed ResNet101", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "tiny/B-d0.05 batch t=0.66", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 32, "arm": "r8w2/A-superclass20 batch delta=0.025", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "cascade lock (cascade escalate=0.4)", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "tiny/B-d0.02 batch t=0.42", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "cascade lock (cascade escalate=0.15)", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "fixed ResNet101", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "r8w2/A-kmeans-acc20 batch delta=0.025", "repeat": 0, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "tiny/B-d0.02 batch t=0.42", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "cascade lock (cascade escalate=0.4)", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "fixed ResNet101", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "r8w2/A-kmeans-acc20 batch delta=0.025", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "cascade lock (cascade escalate=0.15)", "repeat": 1, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "tiny/B-d0.02 batch t=0.42", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "r8w2/A-kmeans-acc20 batch delta=0.025", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "cascade lock (cascade escalate=0.4)", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "cascade lock (cascade escalate=0.15)", "repeat": 2, "median_ms": null}
+{"event": "timing", "batch": 64, "arm": "fixed ResNet101", "repeat": 2, "median_ms": null}
+timing done

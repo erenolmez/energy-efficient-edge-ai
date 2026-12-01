@@ -1,0 +1,217 @@
+{
+ "16": {
+  "fixed ResNet101": {
+   "family": "fixed",
+   "model": 3,
+   "name": "fixed ResNet101"
+  },
+  "cascade lock (cascade escalate=0.05)": {
+   "family": "cascade",
+   "first": 5,
+   "t": 0.43799836933612823,
+   "name": "cascade escalate=0.05"
+  },
+  "r8w2/A-spectral-conf10 batch delta=0.025": {
+   "family": "head-batch",
+   "router": "r8w2/A-spectral-conf10",
+   "margin": 0.025,
+   "order": [
+    0,
+    7,
+    2,
+    6,
+    1,
+    5,
+    4,
+    3
+   ],
+   "name": "r8w2/A-spectral-conf10 batch delta=0.025",
+   "cluster": {
+    "head": "A-spectral-conf10",
+    "backbone": "r8w2",
+    "t": 0.975,
+    "family": "batch"
+   },
+   "locked_for": [
+    "energy"
+   ]
+  },
+  "tiny/A-superclass20 batch delta=0.025": {
+   "family": "head-batch",
+   "router": "tiny/A-superclass20",
+   "margin": 0.025,
+   "order": [
+    0,
+    7,
+    2,
+    6,
+    1,
+    5,
+    4,
+    3
+   ],
+   "name": "tiny/A-superclass20 batch delta=0.025",
+   "cluster": {
+    "head": "A-superclass20",
+    "backbone": "tiny",
+    "t": 0.975,
+    "family": "batch"
+   },
+   "locked_for": [
+    "energy"
+   ]
+  }
+ },
+ "32": {
+  "fixed ResNet101": {
+   "family": "fixed",
+   "model": 3,
+   "name": "fixed ResNet101"
+  },
+  "r8w2/B-d0.0 batch t=0.37": {
+   "family": "head-batch",
+   "router": "r8w2/B-d0.0",
+   "margin": 0.63,
+   "order": [
+    0,
+    4,
+    1,
+    7,
+    5,
+    2,
+    6,
+    3
+   ],
+   "name": "r8w2/B-d0.0 batch t=0.37",
+   "cluster": {
+    "head": "B-d0.0",
+    "backbone": "r8w2",
+    "t": 0.37,
+    "family": "batch"
+   },
+   "locked_for": [
+    "latency"
+   ]
+  },
+  "tiny/B-d0.05 batch t=0.66": {
+   "family": "head-batch",
+   "router": "tiny/B-d0.05",
+   "margin": 0.34,
+   "order": [
+    0,
+    4,
+    1,
+    5,
+    7,
+    6,
+    2,
+    3
+   ],
+   "name": "tiny/B-d0.05 batch t=0.66",
+   "cluster": {
+    "head": "B-d0.05",
+    "backbone": "tiny",
+    "t": 0.66,
+    "family": "batch"
+   },
+   "locked_for": [
+    "latency",
+    "energy"
+   ]
+  },
+  "r8w2/A-superclass20 batch delta=0.025": {
+   "family": "head-batch",
+   "router": "r8w2/A-superclass20",
+   "margin": 0.025,
+   "order": [
+    0,
+    4,
+    1,
+    5,
+    7,
+    6,
+    2,
+    3
+   ],
+   "name": "r8w2/A-superclass20 batch delta=0.025",
+   "cluster": {
+    "head": "A-superclass20",
+    "backbone": "r8w2",
+    "t": 0.975,
+    "family": "batch"
+   },
+   "locked_for": [
+    "energy"
+   ]
+  }
+ },
+ "64": {
+  "fixed ResNet101": {
+   "family": "fixed",
+   "model": 3,
+   "name": "fixed ResNet101"
+  },
+  "cascade lock (cascade escalate=0.4)": {
+   "family": "cascade",
+   "first": 5,
+   "t": 0.9683013439178467,
+   "name": "cascade escalate=0.4"
+  },
+  "cascade lock (cascade escalate=0.15)": {
+   "family": "cascade",
+   "first": 5,
+   "t": 0.6701137959957122,
+   "name": "cascade escalate=0.15"
+  },
+  "r8w2/A-kmeans-acc20 batch delta=0.025": {
+   "family": "head-batch",
+   "router": "r8w2/A-kmeans-acc20",
+   "margin": 0.025,
+   "order": [
+    4,
+    0,
+    7,
+    5,
+    6,
+    1,
+    2,
+    3
+   ],
+   "name": "r8w2/A-kmeans-acc20 batch delta=0.025",
+   "cluster": {
+    "head": "A-kmeans-acc20",
+    "backbone": "r8w2",
+    "t": 0.975,
+    "family": "batch"
+   },
+   "locked_for": [
+    "latency"
+   ]
+  },
+  "tiny/B-d0.02 batch t=0.42": {
+   "family": "head-batch",
+   "router": "tiny/B-d0.02",
+   "margin": 0.58,
+   "order": [
+    4,
+    0,
+    7,
+    5,
+    6,
+    1,
+    2,
+    3
+   ],
+   "name": "tiny/B-d0.02 batch t=0.42",
+   "cluster": {
+    "head": "B-d0.02",
+    "backbone": "tiny",
+    "t": 0.42,
+    "family": "batch"
+   },
+   "locked_for": [
+    "latency"
+   ]
+  }
+ }
+}
