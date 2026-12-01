@@ -44,7 +44,7 @@ case "$STEP" in
     "${PY[@]}" hpc.cx_offline --phase groups --bank "$OUT" --output "$OUT" ;;
   train)
     MODE="${2:?moe|groups|dense}"
-    NAME="${MODE}$([[ $MODE == dense ]] && echo 1 || echo 4)-s42"
+    NAME="${MODE}$([[ $MODE == dense ]] && echo 1 || echo 4)-v2-s42"   # v2 recipe (frozen trunk, ImageNet branches)
     SD="$OUT/systems/$NAME"
     EXTRA=(); [[ "$MODE" == groups ]] && EXTRA=(--groups "$OUT/groups.json")
     "${PY[@]}" hpc.cx_train --phase train --mode "$MODE" --base "$BASE" --data "$DATA" --output "$SD" ${EXTRA[@]+"${EXTRA[@]}"}
