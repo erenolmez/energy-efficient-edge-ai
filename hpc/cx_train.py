@@ -13,6 +13,12 @@ Modes (--mode):
   dense    K = 1: the same trunk + one branch fine-tuned with the same recipe and epochs. Control: separates gains from
            extra training / representation learning from gains from routing.
 
+Recipe (v2, after the PC 6-epoch prototype: fine-tuning the whole converged MNv3-L with AdamW lowered validation
+accuracy 83.1 -> 81.7% for MoE and dense alike, and the gate collapsed onto one branch because identical CIFAR-tuned
+branches all fit the 40k training images almost perfectly, so the routed training loss carried no signal):
+  trunk frozen (weights and BN statistics of the verified MNv3-L), branches = MNv3-L's ImageNet-initialized
+  blocks[split:] + head with a new 100-class classifier per branch (own seed), SGD-Nesterov lr 0.03, wd 5e-4, cosine,
+  1-epoch warm-up, 40 epochs; gate Adam 1e-3; load balance beta = 1.0. --trunk finetune / --branch-init cifar restore v1.
 Training data: classifier_train 40k (GPU-resident uint8, pad-crop-flip augmentation, the timed 128px resize).
 Checkpoint selection: classifier_validation 5k (as for the bank). Nothing here touches router_train, calibration or test,
 except --phase dump, which writes system outputs for dev/cal (system_devcal.npz) and test (system_test.npz, opened by
@@ -36,18 +42,21 @@ from hpc import cx_common as C
 SEED = 42
 
 
-def build(base, K, split):
+def build(base, K, split, branch_base=None, branch_seed=None):
+    """Trunk from `base`; branches from `branch_base` (default `base`). With branch_seed, each branch's 100-class
+    classifier is re-initialized with its own seed (breaks the symmetry of identical branches)."""
     import torch
     from torch import nn
+    bb = base if branch_base is None else branch_base
 
     class Branch(nn.Module):
         def __init__(self):
             super().__init__()
-            self.blocks = nn.Sequential(*copy.deepcopy(list(base.blocks)[split:]))
-            self.conv_head = copy.deepcopy(base.conv_head)
-            self.norm_head = copy.deepcopy(getattr(base, "norm_head", nn.Identity()))
-            self.act2 = copy.deepcopy(base.act2)
-            self.classifier = copy.deepcopy(base.classifier)
+            self.blocks = nn.Sequential(*copy.deepcopy(list(bb.blocks)[split:]))
+            self.conv_head = copy.deepcopy(bb.conv_head)
+            self.norm_head = copy.deepcopy(getattr(bb, "norm_head", nn.Identity()))
+            self.act2 = copy.deepcopy(bb.act2)
+            self.classifier = copy.deepcopy(bb.classifier)
 
         def forward(self, f):
             y = self.blocks(f).mean((2, 3), keepdim=True)
@@ -61,6 +70,10 @@ def build(base, K, split):
             with torch.no_grad():
                 ch = self.trunk(self.stem(torch.zeros(1, 3, 64, 64))).shape[1]
             self.branches = nn.ModuleList(Branch() for _ in range(K))
+            if branch_seed is not None:
+                for k, b in enumerate(self.branches):
+                    torch.manual_seed(branch_seed + 1000 * k)
+                    b.classifier.reset_parameters()
             self.gate = nn.Sequential(nn.Conv2d(ch, 128, 1), nn.ReLU(), nn.AdaptiveAvgPool2d(1), nn.Flatten(),
                                       nn.Linear(128, K))
             nn.init.zeros_(self.gate[-1].weight); nn.init.zeros_(self.gate[-1].bias)
@@ -125,7 +138,13 @@ def train(args):
     if (out / "train.json").exists() and json.loads((out / "train.json").read_text()).get("status") == "complete":
         C.log(event="already_complete", out=str(out)); return
     base, receipt = base_model(args)
-    model = build(base, K, args.split).cuda()
+    branch_base, branch_receipt = (C.load_initial(args.base, "mobilenetv3_large") if args.branch_init == "imagenet"
+                                   else (base, receipt))
+    model = build(base, K, args.split, branch_base, branch_seed=args.seed if args.branch_init == "imagenet" else None).cuda()
+    frozen = args.trunk == "frozen"
+    if frozen:
+        for p_ in list(model.stem.parameters()) + list(model.trunk.parameters()):
+            p_.requires_grad_(False)
     group_of = None
     if args.mode == "groups":
         gj = json.loads(args.groups.read_text())
@@ -133,17 +152,20 @@ def train(args):
         C.require(int(group_of.max()) + 1 == K, f"groups.json has {int(group_of.max()) + 1} groups, --experts {K}")
     config = dict(mode=args.mode, K=K, split=args.split, epochs=args.epochs, batch=args.batch, lr=args.lr,
                   gate_lr=args.gate_lr, weight_decay=args.weight_decay, alpha=args.alpha, beta=args.beta,
-                  seed=args.seed, init=receipt, gpu=gpu,
+                  seed=args.seed, init=receipt, gpu=gpu, trunk=args.trunk, branch_init=args.branch_init,
+                  branch_init_receipt=branch_receipt, optimizer="sgd-nesterov (branches[, trunk]) + adam (gate)",
                   groups=None if group_of is None else dict(file=str(args.groups), sha256=C.sha256(args.groups)))
     gate_p = list(model.gate.parameters())
     gid = {id(p) for p in gate_p}
-    opt = torch.optim.AdamW([dict(params=[p for p in model.parameters() if id(p) not in gid], lr=args.lr),
-                             dict(params=gate_p, lr=args.gate_lr)], weight_decay=args.weight_decay)
+    net_p = [p for p in model.parameters() if id(p) not in gid and p.requires_grad]
+    opt = torch.optim.SGD(net_p, lr=args.lr, momentum=0.9, nesterov=True, weight_decay=args.weight_decay)
+    gopt = torch.optim.Adam(gate_p, lr=args.gate_lr)
     steps_per_epoch = 40000 // args.batch
     total = args.epochs * steps_per_epoch
     warm = steps_per_epoch
-    sched = torch.optim.lr_scheduler.LambdaLR(
-        opt, lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / total))))
+    lam = lambda s: min(1.0, (s + 1) / warm) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / total)))
+    sched = torch.optim.lr_scheduler.LambdaLR(opt, lam)
+    gsched = torch.optim.lr_scheduler.LambdaLR(gopt, lam)
     scaler = torch.amp.GradScaler("cuda")
     prep = C.Prep()
     raw, lab, _, _ = C.role_images(args.base, args.data, ("classifier_train",))
@@ -155,6 +177,7 @@ def train(args):
         ck = torch.load(latest, map_location="cpu", weights_only=False)
         C.require(ck["config"] == config, "Resume config differs")
         model.load_state_dict(ck["model"]); opt.load_state_dict(ck["opt"]); sched.load_state_dict(ck["sched"])
+        gopt.load_state_dict(ck["gopt"]); gsched.load_state_dict(ck["gsched"])
         scaler.load_state_dict(ck["scaler"]); history, best, start = ck["history"], ck["best"], ck["epoch"] + 1
         C.log(event="resumed", epoch=ck["epoch"])
     else:
@@ -168,6 +191,8 @@ def train(args):
     for epoch in range(start, args.epochs + 1):
         gen.manual_seed(args.seed * 1000 + epoch)
         model.train()
+        if frozen:
+            model.stem.eval(); model.trunk.eval()          # frozen BN statistics
         tau = tau_at(epoch, args.epochs)
         perm = torch.randperm(len(lab_t), device="cuda", generator=gen)
         t0 = time.time()
@@ -176,7 +201,9 @@ def train(args):
             idx = perm[i * args.batch:(i + 1) * args.batch]
             x = prep.p128(prep.augment(raw[idx], gen)); y = lab_t[idx]
             with torch.autocast("cuda", dtype=torch.float16):
-                f, gl = model.trunk_out(x)
+                with torch.set_grad_enabled(not frozen):
+                    f = model.trunk(model.stem(x))
+                gl = model.gate(f)
                 lg = torch.stack([b(f) for b in model.branches])
             n = len(y)
             ce = F.cross_entropy(lg.float().reshape(K * n, 100), y.repeat(K), reduction="none").view(K, n).T
@@ -192,8 +219,12 @@ def train(args):
                 h = F.one_hot(g, K).float()
                 lb = F.cross_entropy(gl, g)
                 loss = (h * ce).sum(1).mean() + args.alpha * ce.mean() + lb
-            opt.zero_grad(set_to_none=True)
-            scaler.scale(loss).backward(); scaler.step(opt); scaler.update(); sched.step()
+            opt.zero_grad(set_to_none=True); gopt.zero_grad(set_to_none=True)
+            scaler.scale(loss).backward()
+            scaler.step(opt)
+            if K > 1:
+                scaler.step(gopt)
+            scaler.update(); sched.step(); gsched.step()
             agg += torch.stack([loss.detach(), (h * ce).sum(1).mean().detach(), ce.mean().detach(), lb.detach()])
             used += h.detach().sum(0)
         if not torch.isfinite(agg).all():
@@ -212,6 +243,7 @@ def train(args):
             os.replace(tmp, best_p)
         tmp = latest.with_name("latest.pt.tmp")
         torch.save(dict(model=model.state_dict(), opt=opt.state_dict(), sched=sched.state_dict(),
+                        gopt=gopt.state_dict(), gsched=gsched.state_dict(),
                         scaler=scaler.state_dict(), history=history, best=best, epoch=epoch, config=config), tmp)
         os.replace(tmp, latest)
         C.log(event="epoch", **row)
@@ -264,13 +296,18 @@ def main(argv=None):
     p.add_argument("--groups", type=Path, default=None)
     p.add_argument("--experts", type=int, default=4)
     p.add_argument("--split", type=int, default=5, help="MNv3-L blocks[:split] = trunk (5: branches = 160+960 ch stages)")
-    p.add_argument("--epochs", type=int, default=30)
+    p.add_argument("--epochs", type=int, default=40)
+    p.add_argument("--trunk", choices=("frozen", "finetune"), default="frozen",
+                   help="frozen: the verified MNv3-L trunk with frozen weights and BN statistics")
+    p.add_argument("--branch-init", choices=("imagenet", "cifar"), default="imagenet",
+                   help="imagenet: branches start from MNv3-L's ImageNet weights (initial_<case>.pt) with a new "
+                        "100-class head per branch (own seed), so they have real training loss to specialize on")
     p.add_argument("--batch", type=int, default=128)
-    p.add_argument("--lr", type=float, default=1e-4)
+    p.add_argument("--lr", type=float, default=0.03, help="SGD lr for branches (and trunk when fine-tuned)")
     p.add_argument("--gate-lr", type=float, default=1e-3)
-    p.add_argument("--weight-decay", type=float, default=0.01)
+    p.add_argument("--weight-decay", type=float, default=5e-4)
     p.add_argument("--alpha", type=float, default=0.05, help="weight of the all-branch CE")
-    p.add_argument("--beta", type=float, default=0.1, help="load-balance weight (moe)")
+    p.add_argument("--beta", type=float, default=1.0, help="load-balance weight (moe)")
     p.add_argument("--seed", type=int, default=SEED)
     a = p.parse_args(argv)
     if a.mode == "groups":
