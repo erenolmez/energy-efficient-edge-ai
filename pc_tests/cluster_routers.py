@@ -40,6 +40,7 @@ from hpc.a40_serving import make_stream
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "artifacts"
+CX_DIR, BANK_DIR, COST_PATH, PV = ART / "cx_pc_v1", ART / "strengths_v1" / "pass", ART / "strengths_v1" / "cost_table.json", True
 BACKBONES = {"r8w2": ART / "strengths_v1", "tiny": ART / "strengths_tiny_pre40k"}
 DELTAS = (0.0, 0.02, 0.05)
 CLUSTERS = ("superclass20", "kmeans-acc20", "spectral-conf10")
@@ -63,15 +64,15 @@ def jdump(p, v):
 
 class Data:
     def __init__(self):
-        cd, ct = np.load(ART / "cx_pc_v1/dev.npz"), np.load(ART / "cx_pc_v1/test.npz")
+        cd, ct = np.load(CX_DIR / "dev.npz"), np.load(CX_DIR / "test.npz")
         self.labels = {"dev": cd["labels"].astype(int), "test": ct["labels"].astype(int)}
         self.role = cd["role"].astype(int)
         self.dev, self.cal = np.flatnonzero(self.role == 0), np.flatnonzero(self.role == 1)
-        self.bank = {s: np.load(ART / f"strengths_v1/pass/{s}.npz") for s in ("dev", "test")}
+        self.bank = {s: np.load(BANK_DIR / f"{s}.npz") for s in ("dev", "test")}
         self.correct = {s: self.bank[s]["preds"] == self.labels[s][None] for s in ("dev", "test")}
         self.confs = {s: self.bank[s]["confs"].astype(float) for s in ("dev", "test")}
-        self.pv = {s: np.load(ART / f"strengths_v1/pass/{s}_scores.npz")["pv"].astype(float) for s in ("dev", "test")}
-        self.table = json.loads((ART / "strengths_v1/cost_table.json").read_text())
+        self.pv = {s: np.load(ART / f"strengths_v1/pass/{s}_scores.npz")["pv"].astype(float) for s in ("dev", "test")}             if PV else None
+        self.table = json.loads(COST_PATH.read_text())
         self.rcost = {bb: json.loads((d / "cost_table.json").read_text())["first"]["cc0"] for bb, d in BACKBONES.items()}
         import pickle
         t = pickle.load(open(ROOT.parent / "brand_new_pearl/data/cifar-100-python/test", "rb"), encoding="latin1")
@@ -292,6 +293,10 @@ def matched(D, share, b, o, bt):
     esc = D.confs["test"][MNL][bt] < tc
     lab = np.where(esc, REF, MNL)
     res["cascade"] = summarize(D, "test", lab, bt, cascade_costs(D, esc, b, o), b, o)
+    if D.pv is None:
+        for k in res:
+            res[k]["gap_pp"] = res[k]["acc"] - 100 * float(Ct[REF, bt].mean())
+        return res
     sc = D.pv["dev"][:, MNL] - D.pv["dev"][:, REF]
     tp = float(np.quantile(sc[D.cal], 1 - share))
     lab = np.where((D.pv["test"][:, MNL] - D.pv["test"][:, REF])[bt] >= tp, MNL, REF)
@@ -380,7 +385,7 @@ def st_report(D, out):
             else "forced"
         mt = r.get("matched")
         cs = "-" if not mt else f"{mt['cascade']['gap_pp']:+.2f} / {f(mt['cascade']['saving_pct'])}"
-        ps = "-" if not mt else f"{mt['pv-sub2']['gap_pp']:+.2f} / {f(mt['pv-sub2']['saving_pct'])}"
+        ps = "-" if not mt or "pv-sub2" not in mt else f"{mt['pv-sub2']['gap_pp']:+.2f} / {f(mt['pv-sub2']['saving_pct'])}"
         sh = "-" if "shuffle_added_pp" not in r else f"{r['shuffle_added_pp']:+.2f} [{r['shuffle_added_ci'][0]:+.2f}, {r['shuffle_added_ci'][1]:+.2f}]"
         rn = "cascade MNv3-L->R101" if r["router"] == "cascade" else f"{r['router']} {HEAD_LABEL[r['head']]}"
         pn = "" if r["policy_family"] == "fixed" else f" ({r['policy']})"

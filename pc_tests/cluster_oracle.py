@@ -52,7 +52,8 @@ def load(args):
     labels, role = a["labels"].astype(int), a["role"].astype(int)
     preds = d["preds"]
     assert (a["logits"][:, :256].astype(np.float32).argmax(2) == preds[:, :256]).all(), "saved files not aligned"
-    pv = np.load(args.pass_dev.with_name("dev_scores.npz"))["pv"].astype(float)
+    sp = args.pass_dev.with_name("dev_scores.npz")
+    pv = np.load(sp)["pv"].astype(float) if sp.exists() else None      # None: no pairwise baseline for this bank
     table = json.loads(args.cost.read_text())
     t = pickle.load(open(args.cifar_meta, "rb"), encoding="latin1")     # fine -> coarse mapping (labels only)
     coarse = np.zeros(100, int)
@@ -190,7 +191,8 @@ def baselines(correct, confs, pv, fit, ev, s, table, bts_by_b):
     out = {}
     if s <= 0:
         return None
-    for name, score, router in (("cascade", confs[MNL], None), ("pv-sub2", pv[:, MNL] - pv[:, REF], "pv")):
+    arms = [("cascade", confs[MNL], None)] + ([] if pv is None else [("pv-sub2", pv[:, MNL] - pv[:, REF], "pv")])
+    for name, score, router in arms:
         t = float(np.quantile(score[fit], 1 - s))      # top-s scores stay on MNv3-L
         stay = score >= t
         choice = np.where(stay, MNL, REF)
@@ -368,7 +370,7 @@ def markdown(res, merged, cal):
             mt = m["matched"]
             cs = "-" if not mt else (f"{mt['cascade']['gap_pp']:+.2f} pp, " + " / ".join(
                 fmt(mt['cascade']['saving'][f'B{b}_{o}']) for b in (1, 8, 128)) + "%")
-            ps = "-" if not mt else (f"{mt['pv-sub2']['gap_pp']:+.2f} pp, " + " / ".join(
+            ps = "-" if not mt or "pv-sub2" not in mt else (f"{mt['pv-sub2']['gap_pp']:+.2f} pp, " + " / ".join(
                 fmt(mt['pv-sub2']['saving'][f'B{b}_{o}']) for b in (1, 8, 128)) + "%")
             L.append(f"| {m['policy']} | {m['gap_pp']:+.2f} pp ({m['gap_pp_folds'][0]:+.2f} / {m['gap_pp_folds'][1]:+.2f}) | "
                      f"{m['leave_share']:.1f}% | {ms or '-'} | {fmt(m['saving']['1'])}% | {fmt(m['saving']['8'])}% | "
@@ -406,7 +408,7 @@ def markdown(res, merged, cal):
         mt = r["matched"]
         f3 = lambda d, pre: " / ".join(fmt(d[f"{pre}{b}" if pre else str(b)]) for b in (1, 8, 128))
         cs = "-" if not mt else f"{mt['cascade']['gap_pp']:+.2f} pp, " + " / ".join(fmt(mt['cascade']['saving'][f'B{b}_{o}']) for b in (1, 8, 128)) + "%"
-        ps = "-" if not mt else f"{mt['pv-sub2']['gap_pp']:+.2f} pp, " + " / ".join(fmt(mt['pv-sub2']['saving'][f'B{b}_{o}']) for b in (1, 8, 128)) + "%"
+        ps = "-" if not mt or "pv-sub2" not in mt else f"{mt['pv-sub2']['gap_pp']:+.2f} pp, " + " / ".join(fmt(mt['pv-sub2']['saving'][f'B{b}_{o}']) for b in (1, 8, 128)) + "%"
         L.append(f"| {r['policy']} | {o} | {r['gap_pp']:+.2f} [{r['gap_ci'][0]:+.2f}, {r['gap_ci'][1]:+.2f}] | "
                  f"{r['leave_share']:.1f}% | {' / '.join(fmt(r['saving'][str(b)]) for b in (1, 8, 128))}% | {cs} | {ps} |")
     return "\n".join(L)
