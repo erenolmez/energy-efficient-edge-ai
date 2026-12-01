@@ -200,6 +200,29 @@ def load_bank(base, names=None):
     return models, receipts
 
 
+def load_initial(base, name):
+    """The ImageNet-initialized weights the bank model `name` started from (initial_<case>.pt, 100-class head),
+    hash- and state-checked against prepared.json as in hpc/train_imagenet_comparison.py."""
+    import torch
+    from hpc.clean_protocol import file_hash
+    from hpc.full_factorial_protocol import checked_plan
+    from hpc.train_full_factorial import state_fingerprint
+    from hpc.train_imagenet_comparison import CASES, STUDY
+    from model_pipeline.models import create_classifier
+    base = Path(base)
+    scratch = checked_plan(base / "scratch32_full_factorial_v1" / "plan.json")
+    study = base / STUDY
+    prepared = json.loads((study / "prepared.json").read_text())
+    cid = next(c for c in CASES if scratch["trials"][c]["architecture"] == name)
+    path = study / f"initial_{cid:04d}.pt"
+    info = prepared["weights"][str(cid)]
+    require(file_hash(path) == info["file_sha256"], f"Initial weight hash mismatch: {path}")
+    m = create_classifier(name, pretrained=False)
+    m.load_state_dict(torch.load(path, map_location="cpu", weights_only=True), strict=True)
+    require(state_fingerprint(m.state_dict()) == info["state_sha256"], f"Initial state mismatch: {path}")
+    return m.eval(), dict(case=cid, file=str(path), sha256=info["file_sha256"])
+
+
 def mnv3_forward(m, x, keep=ANCHOR_KEEP):
     """timm MobileNetV3 forward that also returns pooled outputs of blocks `keep` and the 1280-d pre-logits."""
     y = m.bn1(m.conv_stem(x))
