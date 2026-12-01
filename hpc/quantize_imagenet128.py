@@ -45,6 +45,10 @@ def main():
     from onnxruntime.quantization.shape_inference import quant_pre_process
     from pc_tests.model_pipeline.experiments.run_precision_experiments import CalibrationReader
 
+    import inspect
+    # onnxruntime < 1.21 has no calibration_providers argument; it calibrates on CPU by default.
+    cal_kw = ({"calibration_providers": ["CPUExecutionProvider"]}
+              if "calibration_providers" in inspect.signature(quantize_static).parameters else {})
     threads = int(os.environ.get("SLURM_CPUS_PER_TASK", "8"))
     torch.set_num_threads(threads)
     context = bank_context(args.base)
@@ -117,7 +121,7 @@ def main():
                                 activation_type=QuantType.QInt8, weight_type=QuantType.QInt8,
                                 op_types_to_quantize=["Conv", "Gemm", "MatMul"],
                                 calibrate_method=CalibrationMethod.MinMax,
-                                calibration_providers=["CPUExecutionProvider"],
+                                **cal_kw,
                                 extra_options={"ActivationSymmetric": True, "WeightSymmetric": True,
                                                # Bounds memory only; min/max ranges are unchanged.
                                                "CalibMaxIntermediateOutputs": 8})
