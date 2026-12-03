@@ -46,6 +46,26 @@ def main():
     from pc_tests.model_pipeline.experiments.run_precision_experiments import CalibrationReader
 
     import inspect
+    from onnxruntime.quantization.calibrate import MinMaxCalibrater
+
+    def collect_data(self, data_reader):
+        """MinMax collection that folds each chunk of batches into the running min/max before clearing it.
+        onnxruntime 1.20 clears chunks without folding them (and then raises 'No data is collected');
+        this gives the same ranges as collecting all batches at once, with bounded memory."""
+        while True:
+            inputs = data_reader.get_next()
+            if not inputs:
+                break
+            self.intermediate_outputs.append(self.infer_session.run(None, inputs))
+            if self.max_intermediate_outputs and len(self.intermediate_outputs) >= self.max_intermediate_outputs:
+                self.compute_data()
+                self.clear_collected_data()
+        if self.intermediate_outputs:
+            self.compute_data()
+        require(self.calibrate_tensors_range is not None, "No calibration data collected")
+        self.clear_collected_data()
+
+    MinMaxCalibrater.collect_data = collect_data
     # onnxruntime < 1.21 has no calibration_providers argument; it calibrates on CPU by default.
     cal_kw = ({"calibration_providers": ["CPUExecutionProvider"]}
               if "calibration_providers" in inspect.signature(quantize_static).parameters else {})
