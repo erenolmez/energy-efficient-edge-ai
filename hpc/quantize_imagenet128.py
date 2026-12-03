@@ -176,7 +176,7 @@ def main():
                     m = r == rid
                     if m.any():
                         accs[f"{prec}_{rname}"] = round(100 * float((z[m].argmax(1) == y[m]).mean()), 2)
-        row = dict(name=stem, architecture=arch, level=level, **receipt, accuracy=accs,
+        row = dict(receipt, name=stem, architecture=arch, level=level, accuracy=accs,
                    int8_onnx=str(qdq), int8_onnx_sha256=file_hash(qdq) if qdq.is_file() else None)
         manifest.append(row)
         print(row["name"], accs, flush=True)
