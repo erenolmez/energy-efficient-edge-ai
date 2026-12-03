@@ -5,7 +5,8 @@ set -euo pipefail
 : "${SLURM_JOB_ID:?Submit with sbatch}"
 : "${RUN:?}"
 SCRATCH_FLASH="${SCRATCH_FLASH:-/mnt/beegfs/eolmez}"
-cd "$SCRATCH_FLASH/energy-efficient-edge-ai"
+REPO="${REPO:-$SCRATCH_FLASH/energy-efficient-edge-ai}"
+cd "$REPO"
 source hpc/prune_quant_imagenet128_env.sh
 hostname
 export OMP_NUM_THREADS="${SLURM_CPUS_PER_TASK:-16}" MKL_NUM_THREADS="${SLURM_CPUS_PER_TASK:-16}"
