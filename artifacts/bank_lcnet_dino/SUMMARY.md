@@ -70,10 +70,10 @@ estimate). The random-mix control escalates the same number of images (per-image
     51% at B1.
   - Escalating to DINO-RN50 (bank11/17, ref DINO): −0.68 pp vs DINO on test, with 36–51% saving vs fixed DINO at B32–B128
     and 27–39% at B1. Against ref R101 the same arm is −0.59 pp vs R101 at 32–56% saving.
-  - The lift over random escalation is +3 to +5 pp at B8–B128, and the interval excludes 0. So the confidence signal is
+  - The lift over random escalation is +1.3 to +4.8 pp at B8–B128, and the interval excludes 0. So the confidence signal is
     real, unlike the before-inference routers.
   - With MNv3-L first and 5% escalated (bank9), cal locks miss 1 pp on test (−1.27 vs R101).
-- **The batch-rerun cascade (one model per request) is weaker.** It saves 3–37% vs the best fixed classifier, but most
+- **The batch-rerun cascade (one model per request) is weaker.** It saves 3–45% vs the best fixed classifier, but most
   locks lose 0.8–1.9 pp on test. Against ref DINO it falls back at most batch sizes. Its lift is +0.3 to +1.4 pp.
 - **Caveat at B8–B32.** These savings come from the A40 per-image table and assume a sub-batch costs only its interpolated
   per-image price. The earlier measured PC serving loop found batch-splitting policies 46–69% slower at B8/B32. Treat
