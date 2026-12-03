@@ -1,0 +1,20 @@
+{
+ "r8head": {
+  "val_bce": 0.422333687543869,
+  "best_epoch": 25
+ },
+ "tinyhead": {
+  "val_bce": 0.4638184607028961,
+  "best_epoch": 37
+ },
+ "tiny_pred_agreement_with_saved": {
+  "dev": 1.0,
+  "test": 1.0
+ },
+ "sem7": {
+  "val_ce": 0.6529550552368164,
+  "best_epoch": 77,
+  "train_images": 6800,
+  "holdout_images": 1200
+ }
+}
