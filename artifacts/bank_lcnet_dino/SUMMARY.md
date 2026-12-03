@@ -57,3 +57,25 @@ Files:
 - raw results: results.json
 - PC timing ratios: router_cost.json
 - script: pc_tests/bank_lcnet_dino.py
+
+## Baseline: cascades (same banks, references, lock and test follow-up; they run a bank model first, so they are not the contribution)
+
+Full tables: report_cascades.md. Script: pc_tests/bank_cascades.py. Both passes are charged for escalated images. The
+escalated sub-batch of k images costs k × the A40 per-image cost at batch k, interpolated between table points (an
+estimate). The random-mix control escalates the same number of images (per-image) or rerun requests (batch), at random.
+
+- **The per-image cascade beats the best fixed classifier at almost every batch size, by a wide margin.**
+  - The best arm is LCNet-075 first, escalating the least-confident 25–30%.
+  - Escalating to R101 (bank10, ref R101): +0.14 pp vs R101 on test, with 41–62% latency/energy saving at B32–B128 and
+    51% at B1.
+  - Escalating to DINO-RN50 (bank11/17, ref DINO): −0.68 pp vs DINO on test, with 36–51% saving vs fixed DINO at B32–B128
+    and 27–39% at B1. Against ref R101 the same arm is −0.59 pp vs R101 at 32–56% saving.
+  - The lift over random escalation is +3 to +5 pp at B8–B128, and the interval excludes 0. So the confidence signal is
+    real, unlike the before-inference routers.
+  - With MNv3-L first and 5% escalated (bank9), cal locks miss 1 pp on test (−1.27 vs R101).
+- **The batch-rerun cascade (one model per request) is weaker.** It saves 3–37% vs the best fixed classifier, but most
+  locks lose 0.8–1.9 pp on test. Against ref DINO it falls back at most batch sizes. Its lift is +0.3 to +1.4 pp.
+- **Caveat at B8–B32.** These savings come from the A40 per-image table and assume a sub-batch costs only its interpolated
+  per-image price. The earlier measured PC serving loop found batch-splitting policies 46–69% slower at B8/B32. Treat
+  per-image cascade savings at B8–B32 as optimistic until measured end to end. At B1 and B64–B128 they matched
+  measurements before.
