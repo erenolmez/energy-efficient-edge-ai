@@ -51,3 +51,14 @@ p95 wait at B64 is 217 arrivals (fixed R101: ~61), so per-request tail latency g
 - The saving is modest (15–18% at B64–B128 vs R101, about 2–10% at B8–B16 after partial flushes) and depends on cost-table estimates.
 - Unmeasured: real dispatch overhead with interleaved models, router cost on the A40, queueing delay under a real arrival process.
 Next: measured serving loop (PC first, then A40) with all bank models resident.
+
+## Follow-up: bank11 (+DINO) and bank17 (all 17), references R101, DINO-RN50 and supervised R50 (rtb_bank17.py, b17table.txt)
+Same protocol (q5, lb lock, test follow-up). Each lock may use DINO or the reference as the anchor; the choice is made on calibration.
+- **vs DINO-RN50 (bank11 and bank17):** 20 and 19 routed locks out of 60, all within 1 pp on test, but only 2–6% saving at −0.25 to −0.4 pp,
+  and every strengths-router lift interval includes 0. The rest fall back to fixed DINO. ARoute saves more (17–23% at B64, −0.5 to −0.6 pp), but its
+  difficulty-matched lift is ~0, so that is easy/hard routing.
+- **vs supervised R50:** R50 is weak (80.65 cal / 81.33 test). MNv3-L is within 1 pp of it at about 0.3× the cost, so the fair comparator is fixed
+  MNv3-L. Routed locks save 2–21% vs MNv3-L on the table, but lift intervals include 0, and sem7/r8head locks lose 0.9–1.3 pp vs R50 on test
+  (7 of 21 lb locks miss 1 pp). No reliable win.
+- **bank17 ≈ bank11.** The six extra models get almost no share (LCNet-050 6% in one sem7 lock).
+- Reading: route-then-batch beats fixed R101 when DINO is not in the bank. Fixed DINO-RN50 is the harder baseline, and nothing reliably beats it.
