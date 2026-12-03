@@ -23,10 +23,19 @@ class SearchAndLockTests(unittest.TestCase):
         table = dict(fixed={str(j): {str(b): [ms[b][j] * b, ms[b][j] * b * 50] for b in R.BATCHES} for j in range(8)},
                      evo={str(j): {str(b): [ms[b][j] * b + 0.2, (ms[b][j] * b + 0.2) * 50] for b in R.BATCHES} for j in range(8)},
                      router={str(b): [0.2, 10.0] for b in R.BATCHES})
+        self.run_case(feats, correct, role, sizes, table, names, ref, list(R.FAMILIES), "point")
+        locked = self.run_case(feats, correct, role, sizes, table, names, ref, ["evo-cmaes", R.TWO_MODEL], "ci")
+        for v in locked.values():
+            self.assertGreaterEqual(v["cal_gap_ci_pp"][0], -R.BUDGET_PP - 1e-9)
+            if v["family"] == R.TWO_MODEL and not v["fallback"]:
+                ch = np.flatnonzero(np.asarray(v["shares"]) > 0)
+                self.assertTrue(set(ch) <= {3, 5}, v["shares"])
+
+    def run_case(self, feats, correct, role, sizes, table, names, ref, families, rule):
         args = argparse.Namespace(seed=0, generations=6, popsize=8, sigma=0.5, draws=3, pga_pop=4, pga_generations=2,
-                                  pga_steps=20, pga_batches=200)
+                                  pga_steps=20, pga_batches=200, boot=200, families=families, lock_rule=rule)
         locked, cal, P, pm = R.search_and_lock(feats, correct, role, sizes[:2], table, names, ref, 4, args)
-        self.assertEqual(len(locked), len(R.BATCHES) * len(R.OBJECTIVES) * len(R.FAMILIES))
+        self.assertEqual(len(locked), len(R.BATCHES) * len(R.OBJECTIVES) * len(families))
         for v in locked.values():
             self.assertGreaterEqual(v["cal_gap_pp"], -R.BUDGET_PP - 1e-9)
             if v["fallback"]:
@@ -38,6 +47,15 @@ class SearchAndLockTests(unittest.TestCase):
         self.assertIn("| 128 |", md)
         import json
         json.dumps(locked, default=float)
+        return locked
+
+    def test_gap_ci_images(self):
+        correct = np.zeros((2, 1000), bool); correct[1] = True; correct[0, :900] = True
+        bt = np.arange(1000).reshape(-1, 10)
+        g, lo, hi = R.gap_ci_images(correct, bt, np.zeros(len(bt), int), 1, np.random.default_rng(0), 500)
+        self.assertAlmostEqual(g, -10.0)
+        self.assertLess(lo, g); self.assertGreater(hi, g)
+        self.assertEqual(R.gap_ci_images(correct, bt, np.ones(len(bt), int), 1, np.random.default_rng(0), 50)[:2], (0.0, 0.0))
 
 
 if __name__ == "__main__":

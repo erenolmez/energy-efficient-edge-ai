@@ -44,7 +44,7 @@ import time
 import numpy as np
 
 from hpc.a40_serving import make_stream, require, sha256, summarize_times, write, log
-from hpc.a40_cascades import (boot_ci, lock_choice, BATCHES, OBJECTIVES, REFERENCE, MAX_BATCH, SIZE, STATIC,
+from hpc.a40_cascades import (boot_ci, BATCHES, OBJECTIVES, REFERENCE, MAX_BATCH, SIZE, STATIC,
                               BUDGET_PP, DEV_ROLES, CAL_ROLE, SHORT)
 from hpc import evo_search as ES
 
@@ -52,6 +52,29 @@ ALGOS = ("cmaes", "ga")
 STATS = ("mean", "meanstd")
 ALLOWANCES = (0.0, 0.25, 0.5, 0.75, 1.0)
 FAMILIES = tuple(f"evo-{a}" for a in ALGOS) + ("pertinence-ga",)
+TWO_MODEL = "evo-cmaes-2m"              # CMA-ES restricted to ResNet101 + MobileNetV3-L (the two models the routers use)
+ALL_FAMILIES = FAMILIES + (TWO_MODEL,)
+LOCK_RULES = ("point", "ci")            # point: calibration gap >= -1 pp (v1); ci: 95% lower bound of the gap >= -1 pp
+MASKED = -1.0e4                         # bias of a classifier outside a restricted bank (never chosen)
+
+
+def gap_ci_images(correct, bt, ch, ref, rng, n_boot=1000):
+    """Calibration gap vs ResNet101 in pp with a 95% bootstrap interval over IMAGES (the independent unit; the
+    repeated calibration draws reuse the same 2k images). Each image's difference is averaged over its draws."""
+    d = correct[np.asarray(ch)[:, None], bt].astype(float) - correct[ref][bt]
+    idx = bt.ravel()
+    tot = np.bincount(idx, d.ravel(), minlength=correct.shape[1])
+    cnt = np.bincount(idx, minlength=correct.shape[1])
+    v = tot[cnt > 0] / cnt[cnt > 0]
+    boots = np.array([v[rng.integers(0, len(v), len(v))].mean() for _ in range(n_boot)])
+    return 100 * float(v.mean()), 100 * float(np.percentile(boots, 2.5)), 100 * float(np.percentile(boots, 97.5))
+
+
+def lock_pick(rows, rule, obj):
+    """Cheapest candidate whose calibration gap (rule point) or its 95% lower bound (rule ci) is >= -1 pp."""
+    key = "gap_pp" if rule == "point" else "gap_lo_pp"
+    ok = [r for r in rows if r[key] >= -BUDGET_PP - 1e-9]
+    return min(ok, key=lambda r: (r["cost"][obj], -r["gap_pp"])) if ok else None
 ROUTER_CKPT = "resnet8w2-s42.pt"
 COMPARE_FAMILIES = ("head-batch", "class-batch")
 
@@ -477,6 +500,9 @@ def search_and_lock(feats, correct, role, part_sizes, table, names, ref, k, args
         P = vec[:, ::-1][:, :k].T                                     # k x 128
         z = (feats - pca_mean) @ P.T
         log(event="pca", k=k, explained=float(ev[::-1][:k].sum() / ev.sum()))
+        fams = tuple(args.families)
+        mnl = names.index("mobilenetv3_large")
+        runs = [a for a in ALGOS if f"evo-{a}" in fams] + (["cmaes-2m"] if TWO_MODEL in fams else [])
         rng = np.random.default_rng(args.seed)
         cands, search_log = {}, []
         t0 = time.time()
@@ -492,23 +518,27 @@ def search_and_lock(feats, correct, role, part_sizes, table, names, ref, k, args
                 for o in OBJECTIVES:
                     cost = np.array([evo_cost(j, b, o) for j in range(8)]) / fixed_cost(ref, b, o)
                     for allow in ALLOWANCES:
-                        prob = ES.Problem(S, A, cost, ref, allow, device=device)
-                        x0 = ES.init_genome(8, S.shape[1], ref)
-                        for algo in ALGOS:
+                        for algo in runs:
+                            sub = [ref, mnl] if algo == "cmaes-2m" else list(range(8))
+                            sref = sub.index(ref)
+                            prob = ES.Problem(S, A[:, sub], cost[sub], sref, allow, device=device)
+                            x0 = ES.init_genome(len(sub), S.shape[1], sref)
                             seed = int(rng.integers(1 << 31))
-                            if algo == "cmaes":
+                            if algo in ("cmaes", "cmaes-2m"):
                                 th, fbest, hist = ES.cmaes(lambda X: prob.evaluate(X)[0], x0, args.sigma, args.generations,
                                                            popsize=args.popsize, seed=seed)
                             else:
                                 th, fbest, hist = ES.ga(lambda X: prob.evaluate(X)[0], x0, args.sigma, args.generations // 2,
                                                         popsize=2 * args.popsize, seed=seed)
                             _, gap, rc = prob.evaluate(th[None])
-                            W, bb = ES.split_genome(th, 8, S.shape[1])
+                            Ws, bs = ES.split_genome(th, len(sub), S.shape[1])
+                            W, bb = np.zeros((8, S.shape[1])), np.full(8, MASKED)
+                            W[sub], bb[sub] = Ws, bs                    # restricted bank: other classifiers masked
                             pol = dict(family=f"evo-{algo}", batch=b, objective=o, stat=stat, allowance_pp=allow,
                                        pca_mean=pca_mean.tolist(), pca=P.tolist(), mu=mu_s.tolist(), sd=sd_s.tolist(),
                                        W=W.tolist(), b=bb.tolist(), seed=seed,
                                        name=f"{algo} {stat} allow={allow}")
-                            sh = prob.shares(th)
+                            sh = np.zeros(8); sh[sub] = prob.shares(th)
                             row = dict(batch=b, objective=o, family=pol["family"], stat=stat, allowance_pp=allow,
                                        dev_fitness=float(fbest), dev_gap_pp=float(gap[0]), dev_rel_cost=float(rc[0]),
                                        dev_shares=sh.tolist(), history=[float(v) for v in hist[::max(1, len(hist) // 20)]])
@@ -520,7 +550,7 @@ def search_and_lock(feats, correct, role, part_sizes, table, names, ref, k, args
         # PERTINENCE-style: GA over loss genes, FC head by gradient descent on classifier_validation requests,
         # fitness (measured relative cost, accuracy gap) on router_train requests, Pareto front kept
         pga_log = []
-        for b in BATCHES:
+        for b in (BATCHES if "pertinence-ga" in fams else ()):
             bt_h = head_idx[ES.training_requests(len(head_idx), b, rng, target_batches=args.pga_batches)]
             bt_f = fit_idx[ES.training_requests(len(fit_idx), b, rng, target_batches=args.pga_batches)]
             A_h, A_f = ES.batch_accuracy(correct, bt_h), ES.batch_accuracy(correct, bt_f)
@@ -554,17 +584,18 @@ def search_and_lock(feats, correct, role, part_sizes, table, names, ref, k, args
                     log(event="pertinence", seconds=round(time.time() - t0, 1), batch=b, objective=o, stat=stat,
                         front=sorted((round(archive[i]["rel_cost"], 3), round(archive[i]["gap_pp"], 2)) for i in front))
         # lock: per batch size, objective and algorithm; candidates evaluated on the same calibration requests
-        crng = np.random.default_rng(args.seed + 11)
+        crng, bootrng = np.random.default_rng(args.seed + 11), np.random.default_rng(args.seed + 13)
         grid, locked = [], {}
         for b in BATCHES:
             bt = np.concatenate([cal_idx[make_stream(len(cal_idx), b, crng)[0]] for _ in range(1 if b == 1 else args.draws)])
             A = ES.batch_accuracy(correct, bt)
-            ref_acc = 100 * float(A[:, ref].mean())
             fixed_rows = [dict(family="fixed", policy=dict(family="fixed", model=j, name=f"fixed {names[j]}"),
                                acc=100 * float(A[:, j].mean()), cost={o: fixed_cost(j, b, o) for o in OBJECTIVES},
                                shares=np.eye(8)[j].tolist()) for j in range(8)]
+            for j, r in enumerate(fixed_rows):
+                r["gap_pp"], r["gap_lo_pp"], r["gap_hi_pp"] = gap_ci_images(correct, bt, np.full(len(bt), j), ref, bootrng, args.boot)
             for o in OBJECTIVES:
-                for fam in FAMILIES:
+                for fam in fams:
                     rows = []
                     for pol in cands[(b, o, fam)]:
                         ch = ES.policy_choice(pol, feats, bt)
@@ -572,20 +603,23 @@ def search_and_lock(feats, correct, role, part_sizes, table, names, ref, k, args
                         rows.append(dict(family=fam, policy=pol, acc=100 * float(A[np.arange(len(bt)), ch].mean()),
                                          cost={oo: float(c_[q][ch].mean()) for q, oo in enumerate(OBJECTIVES)},
                                          shares=(np.bincount(ch, minlength=8) / len(ch)).tolist()))
+                        rows[-1]["gap_pp"], rows[-1]["gap_lo_pp"], rows[-1]["gap_hi_pp"] = gap_ci_images(
+                            correct, bt, ch, ref, bootrng, args.boot)
                     for r in rows + fixed_rows:
                         g = dict(batch=b, objective=o, family=r["family"], name=r["policy"]["name"], acc=r["acc"],
-                                 gap_pp=r["acc"] - ref_acc, saving_pct=100 * (1 - r["cost"][o] / fixed_cost(ref, b, o)),
+                                 gap_pp=r["gap_pp"], gap_lo_pp=r["gap_lo_pp"], saving_pct=100 * (1 - r["cost"][o] / fixed_cost(ref, b, o)),
                                  shares=r["shares"], lock_family=fam)
                         grid.append(g)
-                    best = lock_choice(rows + fixed_rows, ref_acc, o, BUDGET_PP) or fixed_rows[ref]
+                    best = lock_pick(rows + fixed_rows, args.lock_rule, o) or fixed_rows[ref]
                     key = f"{fam}|{b}|{o}"
                     locked[key] = dict(family=fam, batch=b, objective=o, fallback=best["family"] == "fixed",
-                                       policy=best["policy"], cal_acc=best["acc"], cal_gap_pp=best["acc"] - ref_acc,
+                                       policy=best["policy"], cal_acc=best["acc"], cal_gap_pp=best["gap_pp"],
+                                       cal_gap_ci_pp=[best["gap_lo_pp"], best["gap_hi_pp"]], lock_rule=args.lock_rule,
                                        predicted_saving_pct=100 * (1 - best["cost"][o] / fixed_cost(ref, b, o)),
                                        shares=best["shares"])
                     log(event="lock", key=key, fallback=locked[key]["fallback"], name=best["policy"]["name"],
                         gap=locked[key]["cal_gap_pp"], saving=locked[key]["predicted_saving_pct"])
-        cal_info = dict(search=search_log, pertinence=pga_log, grid=grid, pca_k=k)
+        cal_info = dict(search=search_log, pertinence=pga_log, grid=grid, pca_k=k, lock_rule=args.lock_rule, families=list(fams))
     return locked, cal_info, P, pca_mean
 
 def job5_comparison(path):
@@ -624,10 +658,11 @@ def markdown_cal(res):
         L.append(f"| {b} | " + " | ".join(f"{t['fixed'][str(j)][str(b)][0]:.2f} / {t['evo'][str(j)][str(b)][0]:.2f}"
                                           for j in range(8)) + f" | {t['router'][str(b)][0]:.2f} |")
     L += ["", "## Lock (router_calibration 2k): one per batch size, objective and search algorithm", "",
-          "| B | objective | family | locked | cal gap vs R101 | predicted saving | shares |", "|---|---|---|---|---|---|---|"]
+          "| B | objective | family | locked | cal gap vs R101 [95% CI, images] | predicted saving | shares |", "|---|---|---|---|---|---|---|"]
     for v in res["locked"].values():
         st = ("FALLBACK " if v["fallback"] else "") + v["policy"]["name"]
-        L.append(f"| {v['batch']} | {v['objective']} | {v['family']} | {st} | {v['cal_gap_pp']:+.2f} pp | "
+        L.append(f"| {v['batch']} | {v['objective']} | {v['family']} | {st} | {v['cal_gap_pp']:+.2f} pp"
+                 + (f" [{v['cal_gap_ci_pp'][0]:+.2f}, {v['cal_gap_ci_pp'][1]:+.2f}]" if v.get("cal_gap_ci_pp") else "") + " | "
                  f"{v['predicted_saving_pct']:+.1f}% | {_sh(names, v['shares'])} |")
     L += ["", "## Development fit vs calibration (every evolved candidate)", "",
           "| B | objective | family | stat | allowance | dev gap | dev rel. cost | cal gap | cal saving |", "|---|---|---|---|---|---|---|---|---|"]
@@ -711,6 +746,9 @@ def main(argv=None):
     p.add_argument("--base", type=Path, required=True)
     p.add_argument("--data", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--families", type=lambda v: [f for f in v.split(",") if f], default=list(FAMILIES),
+                   help="comma list from " + ",".join(ALL_FAMILIES))
+    p.add_argument("--lock-rule", choices=LOCK_RULES, default="point")
     p.add_argument("--pca-k", type=int, default=16)
     p.add_argument("--generations", type=int, default=300)
     p.add_argument("--popsize", type=int, default=32)
@@ -727,7 +765,9 @@ def main(argv=None):
     p.add_argument("--cost-seconds", type=float, default=1.0)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--allow-other-gpu", action="store_true")
-    run(p.parse_args(argv))
+    args = p.parse_args(argv)
+    require(args.families and set(args.families) <= set(ALL_FAMILIES), f"--families must be from {ALL_FAMILIES}")
+    run(args)
 
 
 if __name__ == "__main__":
