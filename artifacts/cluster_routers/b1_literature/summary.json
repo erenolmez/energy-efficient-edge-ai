@@ -1,0 +1,7 @@
+{
+ "locks": 432,
+ "routed": 117,
+ "beat_random_mix_after_router_cost": 36,
+ "beat_seed42": 3,
+ "within_1pp_and_beat": 36
+}
