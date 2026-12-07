@@ -1,0 +1,159 @@
+{
+ "weights_cost": {
+  "R18": 0.9969333705046001,
+  "R34": 1.0125453024811821,
+  "R50": 1.0326177864510735,
+  "R101": 1.0,
+  "MNv3-S": 0.8095901867856148,
+  "MNv3-L": 1.1039866183440201,
+  "EffB0": 1.072762754390856,
+  "Shuf": 0.8363534987454698,
+  "MViT-S": 1.1352104822971845
+ },
+ "heads": {
+  "r8w2/M-ctrl": {
+   "val_loss": 0.41286149621009827,
+   "val_utility": 0.41286149621009827,
+   "val_metric": 0.0,
+   "best_epoch": 12,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-reg-plain-a0.1": {
+   "val_loss": 0.459964394569397,
+   "val_utility": 0.43411341309547424,
+   "val_metric": 0.2585098147392273,
+   "best_epoch": 24,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-reg-plain-a1": {
+   "val_loss": 0.5545958280563354,
+   "val_utility": 0.4500423073768616,
+   "val_metric": 0.10455351322889328,
+   "best_epoch": 30,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-reg-cost-a0.1": {
+   "val_loss": 0.46017611026763916,
+   "val_utility": 0.43433240056037903,
+   "val_metric": 0.2584370970726013,
+   "best_epoch": 24,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-reg-cost-a1": {
+   "val_loss": 0.5549779534339905,
+   "val_utility": 0.45038220286369324,
+   "val_metric": 0.10459573566913605,
+   "best_epoch": 30,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-trip-a0.1": {
+   "val_loss": 0.4687266945838928,
+   "val_utility": 0.41519251465797424,
+   "val_metric": 0.535341739654541,
+   "best_epoch": 17,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-trip-a1": {
+   "val_loss": 0.8382017612457275,
+   "val_utility": 0.4210016429424286,
+   "val_metric": 0.41720008850097656,
+   "best_epoch": 27,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-supcon-a0.1": {
+   "val_loss": 1.123490571975708,
+   "val_utility": 0.41301053762435913,
+   "val_metric": 7.104799747467041,
+   "best_epoch": 14,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "r8w2/M-supcon-a1": {
+   "val_loss": 7.501388072967529,
+   "val_utility": 0.4155188500881195,
+   "val_metric": 7.085869312286377,
+   "best_epoch": 20,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-ctrl": {
+   "val_loss": 0.4537980258464813,
+   "val_utility": 0.4537980258464813,
+   "val_metric": 0.0,
+   "best_epoch": 15,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-reg-plain-a0.1": {
+   "val_loss": 0.4729829430580139,
+   "val_utility": 0.45608872175216675,
+   "val_metric": 0.16894222795963287,
+   "best_epoch": 36,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-reg-plain-a1": {
+   "val_loss": 0.5677495002746582,
+   "val_utility": 0.46345269680023193,
+   "val_metric": 0.10429681092500687,
+   "best_epoch": 53,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-reg-cost-a0.1": {
+   "val_loss": 0.47302594780921936,
+   "val_utility": 0.4561627507209778,
+   "val_metric": 0.16863183677196503,
+   "best_epoch": 36,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-reg-cost-a1": {
+   "val_loss": 0.5678086876869202,
+   "val_utility": 0.46354180574417114,
+   "val_metric": 0.10426685959100723,
+   "best_epoch": 53,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-trip-a0.1": {
+   "val_loss": 0.5043512582778931,
+   "val_utility": 0.45407426357269287,
+   "val_metric": 0.5027698278427124,
+   "best_epoch": 31,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-trip-a1": {
+   "val_loss": 0.8908674120903015,
+   "val_utility": 0.4529522955417633,
+   "val_metric": 0.4379151165485382,
+   "best_epoch": 52,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-supcon-a0.1": {
+   "val_loss": 1.1624186038970947,
+   "val_utility": 0.45342618227005005,
+   "val_metric": 7.089924335479736,
+   "best_epoch": 25,
+   "train_images": 6800,
+   "holdout_images": 1200
+  },
+  "tiny/M-supcon-a1": {
+   "val_loss": 7.542208671569824,
+   "val_utility": 0.4539129436016083,
+   "val_metric": 7.088295936584473,
+   "best_epoch": 25,
+   "train_images": 6800,
+   "holdout_images": 1200
+  }
+ }
+}
