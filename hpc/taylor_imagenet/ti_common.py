@@ -40,8 +40,7 @@ def load_model(name):
             fn = getattr(torchvision.models, mid)
             wcls = torchvision.models.get_model_weights(mid)
             w = list(wcls)[0] if not hasattr(wcls, "IMAGENET1K_V1") else wcls.IMAGENET1K_V1
-            kw = {"transform_input": False} if mid == "googlenet" else {}
-            m = fn(weights=w, **kw).eval()
+            m = fn(weights=w).eval()   # googlenet: torchvision sets transform_input=True itself when weights are given (its weights need it)
             tf = w.transforms(); return m, tf, int(getattr(tf, "crop_size", [224])[0]), f"tv:{mid}", exact
         except Exception as e:
             last = e; print(f"  {name}: {src}:{mid} unavailable ({type(e).__name__}: {str(e)[:100]})", flush=True)
