@@ -194,8 +194,8 @@ class SoftmaxCE:
 class LatentCluster:
     """q = softmax(net(x)) over K clusters, T = sigmoid(theta) K x M; p_m = q @ T; BCE against the observed correctness bits C (n x M)."""
 
-    def __init__(s, C, theta0):
-        s.C, s.theta = C, theta0.astype(np.float32).copy()
+    def __init__(s, C, theta0, balance=0.0):
+        s.C, s.theta, s.balance = C, theta0.astype(np.float32).copy(), balance
         s.extra = [s.theta]
 
     @property
@@ -209,6 +209,11 @@ class LatentCluster:
         loss = float(-(c * np.log(p) + (1 - c) * np.log(1 - p)).mean())
         gp = (p - c) / (p * (1 - p)) / (n * M)                 # dL/dp
         gq = gp @ T.T                                           # n x K
+        if s.balance > 0:                                       # KL(mean q || uniform): keeps every cluster in use
+            K = q.shape[1]
+            qbar = np.clip(q.mean(0), 1e-8, None)
+            loss += float(s.balance * (qbar * np.log(K * qbar)).sum())
+            gq = gq + s.balance * (np.log(K * qbar) + 1)[None, :] / n
         gT = q.T @ gp                                           # K x M
         gtheta = gT * T * (1 - T)
         dO = q * (gq - (gq * q).sum(1, keepdims=True))
@@ -452,8 +457,10 @@ def stage_deep(D, a, res_all, md):
             cen, lab = kmeans(D.C[D.fit], K, a.seed)
             theta0 = np.log(np.clip(table(D, lab, K, D.fit), 0.02, 0.98) / (1 - np.clip(table(D, lab, K, D.fit), 0.02, 0.98)))
             tr, ho = split_fit(D.fit, a.seed)
-            for init, th in (("kmeans-init", theta0), ("random-init", np.random.default_rng(a.seed).standard_normal((K, D.M)) * 0.5 + 1.0)):
-                lc = LatentCluster(D.C, th)
+            inits = {"kmeans-init": theta0, "random-init": np.random.default_rng(a.seed).standard_normal((K, D.M)) * 0.5 + 1.0}
+            for init, bal in [(i, b) for i in a.inits for b in a.balance]:
+                th = inits[init]
+                lc = LatentCluster(D.C, th, balance=bal)
                 net = train_head(X, lc, X.shape[1], K, tr, ho, a.seed, epochs=250)
                 Q = softmax(net.predict(X))
                 T = lc.T
@@ -461,7 +468,7 @@ def stage_deep(D, a, res_all, md):
                 for pol, W in (("hard", np.eye(K, dtype=np.float32)[Q[D.cal].argmax(1)]), ("soft", Q[D.cal])):
                     r = lock_policy(D, W @ T, ov)
                     for obj, rr in r.items():
-                        arm = f"deep|{bb}|latent-K{K}|{init}|{pol}|{obj}|clusters used {int((use > 0.01 * len(D.fit)).sum())}/{K}"
+                        arm = f"deep|{bb}|latent-K{K}|{init}|bal{bal:g}|{pol}|{obj}|clusters used {int((use > 0.01 * len(D.fit)).sum())}/{K}"
                         md.append(row_md(arm, rr))
                         res_all[arm] = strip(rr)
 
@@ -673,6 +680,8 @@ def main(argv=None):
     p.add_argument("--easy-thr", type=int, nargs="+", default=[11, 12])
     p.add_argument("--hier-ks", type=int, nargs="+", default=[3, 5])
     p.add_argument("--deep-ks", type=int, nargs="+", default=[8, 12])
+    p.add_argument("--balance", type=float, nargs="+", default=[0.0], help="cluster-usage penalty weights for the latent-cluster model")
+    p.add_argument("--inits", nargs="+", default=["kmeans-init", "random-init"], choices=["kmeans-init", "random-init"])
     p.add_argument("--kselect-ks", type=int, nargs="+", default=[3, 4, 5, 6, 8, 10, 12, 16])
     p.add_argument("--batch-ks", type=int, nargs="+", default=[5, 8])
     p.add_argument("--batch-sizes", type=int, nargs="+", default=[8, 16, 32, 64])

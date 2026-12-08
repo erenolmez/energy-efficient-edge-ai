@@ -6,7 +6,7 @@ import cluster_ideas as ci
 # gradient check of MLP + LatentCluster
 rng = np.random.default_rng(0)
 X = rng.standard_normal((40, 6)).astype(np.float32); C = (rng.random((40, 5)) < 0.6).astype(np.float32)
-lc = ci.LatentCluster(C, rng.standard_normal((4, 5)))
+lc = ci.LatentCluster(C, rng.standard_normal((4, 5)), balance=0.7)
 net = ci.MLP(6, 7, 4, rng)
 idx = np.arange(40)
 out = net.forward(X); loss, dO, ge = lc.lg(out, idx); g = net.backward(dO) + ge
@@ -52,4 +52,4 @@ for B in (1, 8, 16, 32, 64):
 json.dump(dict(rows=rows), open(d / "costs.json", "w"))
 np.savez(d / "feats.npz", labels=labels, role=role, f_r8=feat, f_alt=np.c_[feat, rng.standard_normal((n, 8))].astype(np.float32), ratio_alt=np.float64(0.3))
 ci.main(["all", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--feats", str(d / "feats.npz"), "--out", str(d / "out"),
-         "--ks", "6", "--hier-ks", "3", "--deep-ks", "6", "--kselect-ks", "4", "6", "8", "--batch-ks", "6", "--batch-sizes", "8", "32", "--waits", "64"])
+         "--ks", "6", "--hier-ks", "3", "--deep-ks", "6", "--balance", "0", "0.5", "--inits", "kmeans-init", "--kselect-ks", "4", "6", "8", "--batch-ks", "6", "--batch-sizes", "8", "32", "--waits", "64"])
