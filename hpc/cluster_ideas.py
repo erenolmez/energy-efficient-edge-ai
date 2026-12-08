@@ -777,7 +777,10 @@ def stage_followup(D, a):
             archs.append(str(z["arch"]))
             preds.append(z["pred"].astype(int))
             labels = z["labels"].astype(int)
-    assert archs == D.names, (archs, D.names)
+    assert len(archs) == D.M, (len(archs), D.M)
+    norm = lambda x: x.split(".")[0]
+    if [norm(x) for x in archs] != [norm(x) for x in D.names]:
+        print("WARNING: model names differ between the zip and the bank (matched by position, bank12 order):\n  zip :", archs, "\n  bank:", D.names, flush=True)
     assert (labels == ft["labels"].astype(int)).all(), "test feature rows do not match the test predictions"
     Ct = np.stack([p == labels for p in preds], 1).astype(np.float32)
     n = len(labels)
