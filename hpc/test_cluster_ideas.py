@@ -59,3 +59,15 @@ ci.main(["ens", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"),
 assert (d / "out_ens" / "members.npz").exists()
 ci.main(["tree", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--feats", str(d / "feats.npz"), "--out", str(d / "out_tree"),
          "--use", "r8", "--seeds", "1", "2", "--tree-nd", "6", "--min-leaf", "60"])
+# follow-up stage on synthetic "test" (dev rows reused only to exercise the code path)
+import zipfile, io
+zf = zipfile.ZipFile(d / "test.zip", "w")
+for m in range(M):
+    b = io.BytesIO(); np.savez(b, arch=names[m], pred=logits[m].argmax(1), labels=labels); zf.writestr(f"m{m:02d}.npz", b.getvalue())
+zf.close()
+np.savez(d / "feats_test.npz", f_r8=feat, labels=labels)
+ci.main(["ens", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--feats", str(d / "feats.npz"), "--out", str(d / "out_ens2"),
+         "--use", "r8", "--deep-ks", "6", "--seeds", "1", "2", "--ens-balance", "0.1"])
+ci.main(["followup", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--out", str(d / "out_follow"), "--members", str(d / "out_ens2" / "members.npz"),
+         "--lock-json", str(d / "out_ens2" / "results.json"), "--test-feats", str(d / "feats_test.npz"), "--test-zip", str(d / "test.zip"),
+         "--deep-ks", "6", "--seeds", "1", "2", "--follow-bal", "0.1"])

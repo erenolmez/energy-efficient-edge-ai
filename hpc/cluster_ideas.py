@@ -736,6 +736,96 @@ def stage_tree(D, a, res_all, md):
                 res_all[arm] = strip(rr)
 
 
+def stage_feats_test(a):
+    """ResNet8x2 trunk features for the official CIFAR-100 test images (10k, official order). Run only for the locked follow-up."""
+    import pickle
+    import torch
+    sys.path.insert(0, str(Path(a.repo)))
+    d = pickle.load(open(Path(a.cifar) / "cifar-100-python" / "test", "rb"), encoding="latin1")
+    X = np.asarray(d["data"], np.uint8).reshape(-1, 3, 32, 32)
+    labels = np.asarray(d["fine_labels"]).astype(int)
+    dev = torch.device("cuda")
+    from hpc.a40_routers2 import router_net
+    from hpc.scratch_recipes import make_plan
+    plan = make_plan()
+    rmu = torch.tensor(plan["normalization_mean"], device=dev).view(1, 3, 1, 1)
+    rsd = torch.tensor(plan["normalization_std"], device=dev).view(1, 3, 1, 1)
+    net = router_net().to(dev).eval()
+    net.load_state_dict(torch.load(a.router_ckpt, map_location="cpu", weights_only=False)["state"], strict=True)
+    t32, outs = torch.from_numpy(X), []
+    with torch.no_grad():
+        for i in range(0, len(t32), 250):
+            outs.append(net.features((t32[i:i + 250].to(dev).float() / 255 - rmu) / rsd).float().cpu().numpy())
+    a.out.mkdir(parents=True, exist_ok=True)
+    np.savez(a.out / "feats_test.npz", f_r8=np.concatenate(outs).astype(np.float32), labels=labels)
+    print("wrote", a.out / "feats_test.npz", len(labels))
+
+
+def stage_followup(D, a):
+    """ONE locked follow-up of the seed ensemble on the official test (seen before, not blind). Nothing is refitted or retuned:
+    members, standardisation and the tolerance d come from the calibration run (members.npz, results.json)."""
+    import io
+    import zipfile
+    mem = np.load(a.members)
+    lock_all = json.loads(Path(a.lock_json).read_text())
+    ft = np.load(a.test_feats)
+    Xt = ((ft["f_r8"] - mem["mu"]) / mem["sd"]).astype(np.float32)
+    with zipfile.ZipFile(a.test_zip) as zf:
+        preds, labels, archs = [], None, []
+        for nm in sorted(zf.namelist()):
+            z = np.load(io.BytesIO(zf.read(nm)), allow_pickle=True)
+            archs.append(str(z["arch"]))
+            preds.append(z["pred"].astype(int))
+            labels = z["labels"].astype(int)
+    assert archs == D.names, (archs, D.names)
+    assert (labels == ft["labels"].astype(int)).all(), "test feature rows do not match the test predictions"
+    Ct = np.stack([p == labels for p in preds], 1).astype(np.float32)
+    n = len(labels)
+    boot = Boot(n)
+    ov = a.r8_cost
+    members = [(f"{a.follow_bal:g}", s_) for s_ in a.seeds]
+    E = []
+    for b, s_ in members:
+        H = np.maximum(Xt @ mem[f"W1_{b}_{s_}"] + mem[f"b1_{b}_{s_}"], 0)
+        Q = softmax(H @ mem[f"W2_{b}_{s_}"] + mem[f"b2_{b}_{s_}"])
+        E.append(Q @ (1 / (1 + np.exp(-mem[f"theta_{b}_{s_}"]))))
+    E = np.mean(E, 0)
+    K = a.deep_ks[0]
+    out, lines = {}, []
+    lines.append(f"Test follow-up of the weight-{a.follow_bal:g} seed ensemble (post-hoc choice, declared before the test), K={K}, seeds {list(a.seeds)}. "
+                 f"The official test set was seen in earlier work; nothing was refitted or retuned.\n")
+    lines.append("Fixed models on the test: " + ", ".join(f"{D.names[m]} {100*Ct[:, m].mean():.2f}" for m in range(D.M)) + "\n")
+    lines.append("| objective | lock on calibration | test acc R101 | test acc router | test gap (pp) [95% CI] | share leaving R101 | models | saving after router cost | best passing random-mix saving (test) | lift vs same-share mix (pp) | rule |")
+    lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+    for obj in ("latency", "energy"):
+        key = f"ENSEMBLE|r8|K{K}|bal{a.follow_bal:g} x {len(a.seeds)} seeds|{obj}"
+        L = lock_all[key]
+        if L["fallback"]:
+            lines.append(f"| {obj} | FALLBACK on calibration | {100*Ct[:, D.R].mean():.2f} | (R101) | 0 | 0% | resnet101 | 0 | | | fallback |")
+            continue
+        rel = D.rel(obj, ov)
+        order = np.argsort(rel, kind="stable")
+        sel = choose(E, order, D.R, L["knob"])
+        r = Ct[np.arange(n), sel]
+        gap, lo, hi = boot.ci(r - Ct[:, D.R])
+        shares = np.bincount(sel, minlength=D.M) / n
+        saving = 100 * (1 - float(rel[sel].mean()))
+        mix = Ct @ shares
+        lift, llo, lhi = boot.ci(r - mix)
+        rm = random_mix(Ct, Ct[:, D.R], rel, D.R, boot, 1.0)
+        models = ", ".join(f"{D.names[m]} {100*shares[m]:.0f}%" for m in np.argsort(-shares) if shares[m] >= 0.01)
+        rule = ("PASS: within 1 pp and saving beats the random mix" if gap >= -1.0 and saving > rm["saving"] else
+                "FAIL: " + ("misses the 1 pp budget" if gap < -1.0 else "saving does not beat the random mix"))
+        lines.append(f"| {obj} | knob d={L['knob']:.4f}, cal gap {L['gap']:+.2f} pp, cal saving {L['saving']:.1f}% | {100*Ct[:, D.R].mean():.2f} | {100*r.mean():.2f} | "
+                     f"{gap:+.2f} [{lo:+.2f}, {hi:+.2f}] | {100*(sel != D.R).mean():.0f}% | {models} | {saving:.1f}% | {rm['saving']:.1f}% | "
+                     f"{lift:+.2f} [{llo:+.2f}, {lhi:+.2f}] | {rule} |")
+        out[obj] = dict(gap=gap, gap_lo=lo, gap_hi=hi, saving=saving, mix_saving=rm["saving"], lift=lift, share_leaving=float(100 * (sel != D.R).mean()), rule=rule)
+    a.out.mkdir(parents=True, exist_ok=True)
+    (a.out / "followup.md").write_text("# Locked test follow-up\n\n" + "\n".join(lines) + "\n")
+    (a.out / "followup.json").write_text(json.dumps(out, indent=1))
+    print("\n".join(lines))
+
+
 def simulate_queue(sel, order_seed, B, wait_max, cost_ms, ref_ms, router_ms, R):
     """One pass of the calibration stream (arrival order shuffled). Per-model queues flush at B or when the oldest image has waited wait_max ticks.
     A flush of n images runs at the smallest cost-table batch b >= n (padded), costing cost_ms[b][model] * b in total."""
@@ -886,7 +976,7 @@ def stage_feats(a):
 # ----------------------------------------------------------------------------------------------- main
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("stage", choices=["feats", "soft", "hier", "deep", "kselect", "batch", "ens", "tree", "all"])
+    p.add_argument("stage", choices=["feats", "soft", "hier", "deep", "kselect", "batch", "ens", "tree", "followup", "all"])
     p.add_argument("--bank", type=Path, required=True)
     p.add_argument("--costs", type=Path)
     p.add_argument("--feats", type=Path)
@@ -911,19 +1001,27 @@ def main(argv=None):
     p.add_argument("--tree-z", type=float, default=1.0, help="a leaf expert must be safe at mean - z*se (little evidence keeps R101)")
     p.add_argument("--min-leaf", type=int, default=100)
     p.add_argument("--max-depth", type=int, default=4)
+    p.add_argument("--test", action="store_true", help="feats: extract ResNet8x2 features of the official test images instead (locked follow-up only)")
+    p.add_argument("--members", type=Path)
+    p.add_argument("--lock-json", type=Path)
+    p.add_argument("--test-feats", type=Path)
+    p.add_argument("--test-zip", type=Path)
+    p.add_argument("--follow-bal", type=float, default=0.1)
     p.add_argument("--kselect-ks", type=int, nargs="+", default=[3, 4, 5, 6, 8, 10, 12, 16])
     p.add_argument("--batch-ks", type=int, nargs="+", default=[5, 8])
     p.add_argument("--batch-sizes", type=int, nargs="+", default=[8, 16, 32, 64])
     p.add_argument("--waits", type=int, nargs="+", default=[64, 256])
     a = p.parse_args(argv)
     if a.stage == "feats":
-        return stage_feats(a)
+        return stage_feats_test(a) if a.test else stage_feats(a)
     D = Data(a.bank, a.costs, a.feats)
     if a.use:
         D.feats = {k: v for k, v in D.feats.items() if k in a.use}
     print("bank:", D.names, "| fit", len(D.fit), "cal", len(D.cal), "| feature sets:", {k: v.shape[1] for k, v in D.feats.items()},
           "| router cost ratios:", {k: round(overhead_for(D, k, a), 3) for k in D.feats}, flush=True)
     print(f"cal accuracy R101 {100*D.C[D.cal, D.R].mean():.2f}%; fit accuracy {100*D.C[D.fit, D.R].mean():.2f}%", flush=True)
+    if a.stage == "followup":
+        return stage_followup(D, a)
     stages = ["soft", "hier", "deep", "kselect", "batch"] if a.stage == "all" else [a.stage]
     res_all, md_all = {}, {}
     a.out.mkdir(parents=True, exist_ok=True)
