@@ -12,6 +12,7 @@
 # Evolved batch router (hpc/a40_evo_router.py), one phase per job:
 #   sbatch ... hpc/a40_evo_router.sbatch calibrate   feature engine, A40 cost table, evolution on development, lock on calibration 2k
 #   sbatch ... hpc/a40_evo_router.sbatch heldout     official test 10k, once, with the lock
+# EVO_OUT picks the run folder; EVO_EXTRA adds calibrate options (v2: --families evo-cmaes,evo-cmaes-2m --lock-rule ci).
 # Reuses job 5's ResNet8x2 checkpoint (a40_routers2_v1/router) and stage A's eight engines; trains nothing on the GPU
 # except the evolution itself. A finished phase is skipped; a half-written one restarts after a requeue.
 set -euo pipefail
@@ -35,7 +36,7 @@ case "$PHASE" in
   calibrate)
     if [[ -f "$OUT/calibrate/lock.json" ]]; then echo "already locked: $OUT/calibrate"; exit 0; fi
     rm -rf "$OUT/calibrate"
-    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_evo_router --phase calibrate "${COMMON[@]}" ;;
+    srun --ntasks=1 "$HPC_PYTHON" -m hpc.a40_evo_router --phase calibrate "${COMMON[@]}" ${EVO_EXTRA:-} ;;
   heldout)
     test -f "$OUT/calibrate/lock.json" || { echo "No calibration lock; run calibrate first" >&2; exit 1; }
     if [[ -f "$OUT/heldout/evo_heldout.json" ]]; then echo "held-out already done: $OUT/heldout"; exit 0; fi
