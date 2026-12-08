@@ -552,6 +552,167 @@ def stage_ens(D, a, res_all, md):
     np.savez(a.out / "members.npz", **saved)
 
 
+# ----------------------------------------------------------------------------------------------- policy tree ("split only when it changes the route")
+def _pick(sum_d, sum_d2, n, order, R, d, z):
+    """Cheapest expert (in `order`) whose paired gap to R101 on these rows is safe: mean - z*se >= -d. R101 is always safe. Arrays: (..., M)."""
+    n = np.maximum(n, 1)[..., None]
+    mean = sum_d / n
+    var = np.maximum(sum_d2 / n - mean ** 2, 0)
+    safe = mean - z * np.sqrt(var / n) >= -d
+    safe[..., R] = True
+    return order[safe[..., order].argmax(-1)]
+
+
+def grow_tree(Xg, Dg, Xv, Dv, rel, order, R, d, z, min_leaf, max_depth, nq=9, tries=5):
+    """Grow on one fold, accept a split only if it also saves cost and keeps its children safe on the other fold.
+    Dg, Dv: per-row paired outcome C[:, m] - C[:, R]. Returns a nested dict (leaf: {'expert': m}; split: feat, thr, left, right)."""
+    F, M = Xg.shape[1], Dg.shape[1]
+
+    def stats(D):
+        return D.sum(0), (D ** 2).sum(0), len(D)
+
+    def build(ig, iv, depth, expert):
+        node = {"expert": int(expert), "n_grow": int(len(ig)), "n_val": int(len(iv))}
+        if depth >= max_depth or len(ig) < 2 * min_leaf or len(iv) < min_leaf:
+            return node
+        D = Dg[ig]
+        cands = []
+        for f in range(F):
+            o = np.argsort(Xg[ig, f], kind="stable")
+            cs, cs2 = np.cumsum(D[o], 0), np.cumsum(D[o] ** 2, 0)
+            n = len(o)
+            ks = np.unique((np.arange(1, nq + 1) / (nq + 1) * n).astype(int))
+            ks = ks[(ks >= min_leaf) & (ks <= n - min_leaf)]
+            if len(ks) == 0:
+                continue
+            tot, tot2 = cs[-1], cs2[-1]
+            lsum, lsum2 = cs[ks - 1], cs2[ks - 1]
+            el = _pick(lsum, lsum2, ks, order, R, d, z)
+            er = _pick(tot - lsum, tot2 - lsum2, n - ks, order, R, d, z)
+            gain = ks * (rel[expert] - rel[el]) + (n - ks) * (rel[expert] - rel[er])
+            xs = Xg[ig, f][o]
+            for j in np.argsort(-gain)[:tries]:
+                if gain[j] > 1e-9 and el[j] != er[j]:
+                    cands.append((float(gain[j]), f, float((xs[ks[j] - 1] + xs[ks[j]]) / 2), int(el[j]), int(er[j])))
+        cands.sort(reverse=True)
+        for gain, f, thr, el, er in cands[:tries]:
+            lg, lv = ig[Xg[ig, f] <= thr], iv[Xv[iv, f] <= thr]
+            rg, rv = ig[Xg[ig, f] > thr], iv[Xv[iv, f] > thr]
+            if min(len(lv), len(rv)) < max(10, min_leaf // 2):
+                continue
+            ok, vgain = True, 0.0
+            for e, vv in ((el, lv), (er, rv)):
+                sd_, sd2, n = stats(Dv[vv])
+                mean = sd_[e] / n
+                se = np.sqrt(max(sd2[e] / n - mean ** 2, 0) / n)
+                ok &= (e == R) or (mean - z * se >= -d)
+                vgain += n * (rel[expert] - rel[e])
+            if ok and vgain > 0:
+                node.update(feat=int(f), thr=thr, left=build(lg, lv, depth + 1, el), right=build(rg, rv, depth + 1, er))
+                return node
+        return node
+
+    return build(np.arange(len(Xg)), np.arange(len(Xv)), 0, R)
+
+
+def tree_predict(node, X):
+    sel = np.empty(len(X), int)
+
+    def rec(nd, idx):
+        if "feat" not in nd:
+            sel[idx] = nd["expert"]
+            return
+        m = X[idx, nd["feat"]] <= nd["thr"]
+        rec(nd["left"], idx[m])
+        rec(nd["right"], idx[~m])
+
+    rec(node, np.arange(len(X)))
+    return sel
+
+
+def tree_leaves(node):
+    return 1 if "feat" not in node else tree_leaves(node["left"]) + tree_leaves(node["right"])
+
+
+def lock_from_sels(D, sels, overhead, objs=("latency", "energy")):
+    """sels: {knob: model index per calibration row}. Same lock / random-mix / GO rule as lock_policy."""
+    Cc, yref = D.C[D.cal], D.C[D.cal, D.R]
+    out = {}
+    for obj in objs:
+        rel = D.rel(obj, overhead)
+
+        def gen():
+            for k, sel in sels.items():
+                yield k, Cc[np.arange(len(sel)), sel], rel[sel], Cc @ (np.bincount(sel, minlength=D.M) / len(sel))
+
+        res = lock(gen(), D.boot, yref, 1.0)
+        rm = random_mix(Cc, yref, rel, D.R, D.boot, 1.0)
+        res["go"] = bool(go_rule(res, rm))
+        res["mix_saving"] = rm["saving"]
+        if not res["fallback"]:
+            sel = sels[res["knob"]]
+            res["share_leaving"] = float(100 * (sel != D.R).mean())
+            res["models"] = {D.names[m]: float(100 * (sel == m).mean()) for m in np.unique(sel) if (sel == m).mean() >= 0.01}
+        else:
+            res["share_leaving"] = 0.0
+        out[obj] = res
+    return out
+
+
+def stage_tree(D, a, res_all, md):
+    bb = "r8" if "r8" in D.feats else next(iter(D.feats))
+    X = standardise(D.feats[bb], D.fit)
+    ov = overhead_for(D, bb, a)
+    Dall = D.C - D.C[:, [D.R]]
+    ds = np.geomspace(0.002, 0.2, a.tree_nd)
+    summary = {obj: [] for obj in ("latency", "energy")}
+    for sd_ in a.seeds:
+        rng = np.random.default_rng(sd_)
+        perm = rng.permutation(D.fit)
+        g, v = perm[:len(perm) // 2], perm[len(perm) // 2:]
+        for obj in ("latency", "energy"):
+            rel = D.rel(obj, ov)
+            order = np.argsort(rel, kind="stable")
+            sels, trees = {}, {}
+            for d in ds:
+                tr_ = grow_tree(X[g], Dall[g], X[v], Dall[v], rel, order, D.R, d, a.tree_z, a.min_leaf, a.max_depth)
+                sels[round(float(d), 5)] = tree_predict(tr_, X[D.cal])
+                trees[round(float(d), 5)] = tr_
+            rr = lock_from_sels(D, sels, ov, objs=(obj,))[obj]
+            if not rr["fallback"]:
+                rr["tree"] = trees[rr["knob"]]
+                rr["leaves"] = tree_leaves(trees[rr["knob"]])
+            arm = f"tree|{bb}|seed{sd_}|{obj}|leaves {rr.get('leaves', 1)}|depth<={a.max_depth}, min leaf {a.min_leaf}, z {a.tree_z:g}"
+            md.append(row_md(arm, rr))
+            res_all[arm] = strip(rr)
+            summary[obj].append(rr)
+    lines = []
+    for obj, rs in summary.items():
+        rt = [r for r in rs if not r["fallback"]]
+        sv = [r["saving"] for r in rt]
+        lines.append(f"- tree {obj}: {len(rt)} of {len(rs)} seeds route, {sum(r['go'] for r in rt)} are GO; "
+                     f"median saving of routed seeds {np.median(sv) if sv else 0:.1f}%, best random-mix saving {np.mean([r['mix_saving'] for r in rs]):.1f}%")
+    md.append("\n" + "\n".join(lines) + "\n")
+    # comparison arms in the same run: 20 official superclasses and the 8-cluster error-pattern router (soft membership, ResNet8x2 head)
+    if a.cifar and a.split:
+        import pickle
+        sp = json.loads(Path(a.split).read_text())
+        idx = np.concatenate([np.asarray(sp["indices"][r]) for r in CIFAR_ORDER])
+        dd = pickle.load(open(Path(a.cifar) / "cifar-100-python" / "train", "rb"), encoding="latin1")
+        coarse = np.asarray(dd["coarse_labels"])[idx]
+        assert (np.asarray(dd["fine_labels"])[idx] == D.labels).all()
+        labs = {"superclass20": (20, coarse[D.fit])}
+        cen, lab = kmeans(D.C[D.fit], 8, a.seed)
+        labs["errbin-km8"] = (8, lab)
+        for name, (K, lf) in labs.items():
+            Q = fit_cluster_head(D, X, lf, K, a.seed)
+            T = table(D, lf, K, D.fit)
+            for obj, rr in lock_policy(D, Q[D.cal] @ T, ov).items():
+                arm = f"baseline|{bb}|{name}|soft|{obj}"
+                md.append(row_md(arm, rr))
+                res_all[arm] = strip(rr)
+
+
 def simulate_queue(sel, order_seed, B, wait_max, cost_ms, ref_ms, router_ms, R):
     """One pass of the calibration stream (arrival order shuffled). Per-model queues flush at B or when the oldest image has waited wait_max ticks.
     A flush of n images runs at the smallest cost-table batch b >= n (padded), costing cost_ms[b][model] * b in total."""
@@ -702,7 +863,7 @@ def stage_feats(a):
 # ----------------------------------------------------------------------------------------------- main
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("stage", choices=["feats", "soft", "hier", "deep", "kselect", "batch", "ens", "all"])
+    p.add_argument("stage", choices=["feats", "soft", "hier", "deep", "kselect", "batch", "ens", "tree", "all"])
     p.add_argument("--bank", type=Path, required=True)
     p.add_argument("--costs", type=Path)
     p.add_argument("--feats", type=Path)
@@ -723,6 +884,10 @@ def main(argv=None):
     p.add_argument("--inits", nargs="+", default=["kmeans-init", "random-init"], choices=["kmeans-init", "random-init"])
     p.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44, 45, 46], help="training seeds of the ensemble members")
     p.add_argument("--ens-balance", type=float, nargs="+", default=[0.05, 0.1, 0.2])
+    p.add_argument("--tree-nd", type=int, default=12, help="number of leaf-tolerance knobs d (geometric 0.002 to 0.2)")
+    p.add_argument("--tree-z", type=float, default=1.0, help="a leaf expert must be safe at mean - z*se (little evidence keeps R101)")
+    p.add_argument("--min-leaf", type=int, default=100)
+    p.add_argument("--max-depth", type=int, default=4)
     p.add_argument("--kselect-ks", type=int, nargs="+", default=[3, 4, 5, 6, 8, 10, 12, 16])
     p.add_argument("--batch-ks", type=int, nargs="+", default=[5, 8])
     p.add_argument("--batch-sizes", type=int, nargs="+", default=[8, 16, 32, 64])
@@ -741,7 +906,7 @@ def main(argv=None):
     a.out.mkdir(parents=True, exist_ok=True)
     for st in stages:
         md = []
-        dict(soft=stage_soft, hier=stage_hier, deep=stage_deep, kselect=stage_kselect, batch=stage_batch, ens=stage_ens)[st](D, a, res_all, md)
+        dict(soft=stage_soft, hier=stage_hier, deep=stage_deep, kselect=stage_kselect, batch=stage_batch, ens=stage_ens, tree=stage_tree)[st](D, a, res_all, md)
         md_all[st] = md
         rows = [m for m in md if m.startswith("|")]
         body = (HDR + "\n".join(rows) + "\n" if rows else "") + "\n".join(m for m in md if not m.startswith("|"))

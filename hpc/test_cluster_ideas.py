@@ -57,3 +57,5 @@ ci.main(["all", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"),
 ci.main(["ens", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--feats", str(d / "feats.npz"), "--out", str(d / "out_ens"),
          "--use", "r8", "--deep-ks", "6", "--seeds", "1", "2", "--ens-balance", "0.1", "0.5"])
 assert (d / "out_ens" / "members.npz").exists()
+ci.main(["tree", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--feats", str(d / "feats.npz"), "--out", str(d / "out_tree"),
+         "--use", "r8", "--seeds", "1", "2", "--tree-nd", "6", "--min-leaf", "60"])
