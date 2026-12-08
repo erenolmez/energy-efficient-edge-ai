@@ -4,7 +4,7 @@ set -euo pipefail
 RUN="$1"; : "${SCRATCH_FLASH:?}"
 HPC_PYTHON="${HPC_PYTHON:-${SCRATCH_FLASH}/envs/edge-ai/bin/python}"; CODE="${TI_CODE:-${SCRATCH_FLASH}/eeai-taylor-imagenet}"
 DEPS=$(ls -d "${SCRATCH_FLASH}"/cache/imgcmp-deps.* 2>/dev/null | head -1 || true)
-cd "$CODE"; export PYTHONPATH="${CODE}/hpc/taylor_imagenet:${DEPS}${PYTHONPATH:+:${PYTHONPATH}}" OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONUNBUFFERED=1
+cd "$CODE"; export PYTHONPATH="${CODE}/hpc/taylor_imagenet:${DEPS}:${SCRATCH_FLASH}/cache/scipy-overlay${PYTHONPATH:+:${PYTHONPATH}}" OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 PYTHONUNBUFFERED=1
 FMS=$("$HPC_PYTHON" -c "import json;print(json.load(open('$RUN/features_time.json'))['feature_ms'])")
 echo "feature_ms=$FMS"
 for T in a40 cpu4; do
