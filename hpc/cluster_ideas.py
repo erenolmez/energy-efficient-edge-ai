@@ -571,9 +571,24 @@ def grow_tree(Xg, Dg, Xv, Dv, rel, order, R, d, z, min_leaf, max_depth, nq=9, tr
     def stats(D):
         return D.sum(0), (D ** 2).sum(0), len(D)
 
+    diag = {"cands": 0, "val_reject": 0, "small": 0}
+
+    def safe_on(e, vv):
+        sd_, sd2, n = stats(Dv[vv])
+        mean = sd_[e] / n
+        se = np.sqrt(max(sd2[e] / n - mean ** 2, 0) / n)
+        return (e == R) or (mean - z * se >= -d)
+
     def build(ig, iv, depth, expert):
+        if len(ig) >= min_leaf and len(iv) >= max(10, min_leaf // 2):
+            # route change without a split: the node's own cheapest safe expert, kept only if it also holds on the other fold
+            sg, sg2, ng = stats(Dg[ig])
+            e0 = int(_pick(sg, sg2, np.array(ng), order, R, d, z))
+            if rel[e0] < rel[expert] - 1e-12 and safe_on(e0, iv):
+                expert = e0
         node = {"expert": int(expert), "n_grow": int(len(ig)), "n_val": int(len(iv))}
         if depth >= max_depth or len(ig) < 2 * min_leaf or len(iv) < min_leaf:
+            diag["small"] += 1
             return node
         D = Dg[ig]
         cands = []
@@ -595,6 +610,7 @@ def grow_tree(Xg, Dg, Xv, Dv, rel, order, R, d, z, min_leaf, max_depth, nq=9, tr
                 if gain[j] > 1e-9 and el[j] != er[j]:
                     cands.append((float(gain[j]), f, float((xs[ks[j] - 1] + xs[ks[j]]) / 2), int(el[j]), int(er[j])))
         cands.sort(reverse=True)
+        diag["cands"] += len(cands)
         for gain, f, thr, el, er in cands[:tries]:
             lg, lv = ig[Xg[ig, f] <= thr], iv[Xv[iv, f] <= thr]
             rg, rv = ig[Xg[ig, f] > thr], iv[Xv[iv, f] > thr]
@@ -610,9 +626,12 @@ def grow_tree(Xg, Dg, Xv, Dv, rel, order, R, d, z, min_leaf, max_depth, nq=9, tr
             if ok and vgain > 0:
                 node.update(feat=int(f), thr=thr, left=build(lg, lv, depth + 1, el), right=build(rg, rv, depth + 1, er))
                 return node
+            diag["val_reject"] += 1
         return node
 
-    return build(np.arange(len(Xg)), np.arange(len(Xv)), 0, R)
+    tree = build(np.arange(len(Xg)), np.arange(len(Xv)), 0, R)
+    tree["diag"] = diag
+    return tree
 
 
 def tree_predict(node, X):
@@ -666,6 +685,7 @@ def stage_tree(D, a, res_all, md):
     Dall = D.C - D.C[:, [D.R]]
     ds = np.geomspace(0.002, 0.2, a.tree_nd)
     summary = {obj: [] for obj in ("latency", "energy")}
+    diag_lines = []
     for sd_ in a.seeds:
         rng = np.random.default_rng(sd_)
         perm = rng.permutation(D.fit)
@@ -678,6 +698,8 @@ def stage_tree(D, a, res_all, md):
                 tr_ = grow_tree(X[g], Dall[g], X[v], Dall[v], rel, order, D.R, d, a.tree_z, a.min_leaf, a.max_depth)
                 sels[round(float(d), 5)] = tree_predict(tr_, X[D.cal])
                 trees[round(float(d), 5)] = tr_
+                diag_lines.append(f"  seed{sd_} {obj} d={d:.3f}: leaves {tree_leaves(tr_)}, root expert {D.names[tr_['expert']]}, "
+                                  f"split candidates {tr_['diag']['cands']}, rejected on the other fold {tr_['diag']['val_reject']}")
             rr = lock_from_sels(D, sels, ov, objs=(obj,))[obj]
             if not rr["fallback"]:
                 rr["tree"] = trees[rr["knob"]]
@@ -693,6 +715,7 @@ def stage_tree(D, a, res_all, md):
         lines.append(f"- tree {obj}: {len(rt)} of {len(rs)} seeds route, {sum(r['go'] for r in rt)} are GO; "
                      f"median saving of routed seeds {np.median(sv) if sv else 0:.1f}%, best random-mix saving {np.mean([r['mix_saving'] for r in rs]):.1f}%")
     md.append("\n" + "\n".join(lines) + "\n")
+    md.append("\n<details>tree diagnostics (grow fold / other fold)\n" + "\n".join(diag_lines) + "\n</details>\n")
     # comparison arms in the same run: 20 official superclasses and the 8-cluster error-pattern router (soft membership, ResNet8x2 head)
     if a.cifar and a.split:
         import pickle
