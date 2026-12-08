@@ -513,6 +513,45 @@ def stage_kselect(D, a, res_all, md):
         res_all[f"kselect|{bb}|scores"] = {str(k): v for k, v in score.items()}
 
 
+def stage_ens(D, a, res_all, md):
+    """Seed ensemble of the latent-cluster router: average the expected correctness (q @ T) of the members, then the usual soft choice and lock.
+    Members: one per (balance weight, training seed). Cluster fit, head training and early stopping use the fit rows only. The trained members are saved
+    so a later locked follow-up can apply them to other rows without retraining."""
+    bb = "r8" if "r8" in D.feats else next(iter(D.feats))
+    X0 = D.feats[bb]
+    mu, sdv = X0[D.fit].mean(0), X0[D.fit].std(0) + 1e-6
+    X = standardise(X0, D.fit)
+    ov = overhead_for(D, bb, a)
+    K = a.deep_ks[0]
+    E, saved = {}, {"mu": mu, "sd": sdv, "names": np.array(D.names)}
+    for bal in a.ens_balance:
+        for sd_ in a.seeds:
+            cen, lab = kmeans(D.C[D.fit], K, sd_)
+            T0 = np.clip(table(D, lab, K, D.fit), 0.02, 0.98)
+            tr, ho = split_fit(D.fit, sd_)
+            lc = LatentCluster(D.C, np.log(T0 / (1 - T0)), balance=bal)
+            net = train_head(X, lc, X.shape[1], K, tr, ho, sd_, epochs=250)
+            Q = softmax(net.predict(X))
+            E[(bal, sd_)] = Q[D.cal] @ lc.T
+            for nm, arr in zip(("W1", "b1", "W2", "b2"), net.params):
+                saved[f"{nm}_{bal:g}_{sd_}"] = arr
+            saved[f"theta_{bal:g}_{sd_}"] = lc.theta
+            used = int((np.bincount(Q[D.fit].argmax(1), minlength=K) > 0.01 * len(D.fit)).sum())
+            for obj, rr in lock_policy(D, E[(bal, sd_)], ov).items():
+                arm = f"ens|{bb}|member K{K} bal{bal:g} seed{sd_}|{obj}|clusters used {used}/{K}"
+                md.append(row_md(arm, rr))
+                res_all[arm] = strip(rr)
+    groups = {f"bal{b:g} x {len(a.seeds)} seeds": [E[(b, s_)] for s_ in a.seeds] for b in a.ens_balance}
+    groups[f"all balances x {len(a.seeds)} seeds"] = [e for v in E.values() for e in [v]]
+    for name, lst in groups.items():
+        Eavg = np.mean(lst, 0)
+        for obj, rr in lock_policy(D, Eavg, ov).items():
+            arm = f"ENSEMBLE|{bb}|K{K}|{name}|{obj}"
+            md.append(row_md(arm, rr))
+            res_all[arm] = strip(rr)
+    np.savez(a.out / "members.npz", **saved)
+
+
 def simulate_queue(sel, order_seed, B, wait_max, cost_ms, ref_ms, router_ms, R):
     """One pass of the calibration stream (arrival order shuffled). Per-model queues flush at B or when the oldest image has waited wait_max ticks.
     A flush of n images runs at the smallest cost-table batch b >= n (padded), costing cost_ms[b][model] * b in total."""
@@ -663,7 +702,7 @@ def stage_feats(a):
 # ----------------------------------------------------------------------------------------------- main
 def main(argv=None):
     p = argparse.ArgumentParser()
-    p.add_argument("stage", choices=["feats", "soft", "hier", "deep", "kselect", "batch", "all"])
+    p.add_argument("stage", choices=["feats", "soft", "hier", "deep", "kselect", "batch", "ens", "all"])
     p.add_argument("--bank", type=Path, required=True)
     p.add_argument("--costs", type=Path)
     p.add_argument("--feats", type=Path)
@@ -682,6 +721,8 @@ def main(argv=None):
     p.add_argument("--deep-ks", type=int, nargs="+", default=[8, 12])
     p.add_argument("--balance", type=float, nargs="+", default=[0.0], help="cluster-usage penalty weights for the latent-cluster model")
     p.add_argument("--inits", nargs="+", default=["kmeans-init", "random-init"], choices=["kmeans-init", "random-init"])
+    p.add_argument("--seeds", type=int, nargs="+", default=[42, 43, 44, 45, 46], help="training seeds of the ensemble members")
+    p.add_argument("--ens-balance", type=float, nargs="+", default=[0.05, 0.1, 0.2])
     p.add_argument("--kselect-ks", type=int, nargs="+", default=[3, 4, 5, 6, 8, 10, 12, 16])
     p.add_argument("--batch-ks", type=int, nargs="+", default=[5, 8])
     p.add_argument("--batch-sizes", type=int, nargs="+", default=[8, 16, 32, 64])
@@ -700,7 +741,7 @@ def main(argv=None):
     a.out.mkdir(parents=True, exist_ok=True)
     for st in stages:
         md = []
-        dict(soft=stage_soft, hier=stage_hier, deep=stage_deep, kselect=stage_kselect, batch=stage_batch)[st](D, a, res_all, md)
+        dict(soft=stage_soft, hier=stage_hier, deep=stage_deep, kselect=stage_kselect, batch=stage_batch, ens=stage_ens)[st](D, a, res_all, md)
         md_all[st] = md
         rows = [m for m in md if m.startswith("|")]
         body = (HDR + "\n".join(rows) + "\n" if rows else "") + "\n".join(m for m in md if not m.startswith("|"))

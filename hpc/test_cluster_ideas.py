@@ -53,3 +53,7 @@ json.dump(dict(rows=rows), open(d / "costs.json", "w"))
 np.savez(d / "feats.npz", labels=labels, role=role, f_r8=feat, f_alt=np.c_[feat, rng.standard_normal((n, 8))].astype(np.float32), ratio_alt=np.float64(0.3))
 ci.main(["all", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--feats", str(d / "feats.npz"), "--out", str(d / "out"),
          "--ks", "6", "--hier-ks", "3", "--deep-ks", "6", "--balance", "0", "0.5", "--inits", "kmeans-init", "--kselect-ks", "4", "6", "8", "--batch-ks", "6", "--batch-sizes", "8", "32", "--waits", "64"])
+
+ci.main(["ens", "--bank", str(d / "bank.npz"), "--costs", str(d / "costs.json"), "--feats", str(d / "feats.npz"), "--out", str(d / "out_ens"),
+         "--use", "r8", "--deep-ks", "6", "--seeds", "1", "2", "--ens-balance", "0.1", "0.5"])
+assert (d / "out_ens" / "members.npz").exists()
