@@ -1,0 +1,166 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[margin=1.65 cm,top=1.4 cm,bottom=1.5 cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern,microtype,booktabs,tabularx,array,amsmath,graphicx,xcolor,colortbl,hyperref,enumitem,fancyhdr,tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\definecolor{navy}{HTML}{183B56}\definecolor{teal}{HTML}{187F80}
+\hypersetup{colorlinks=true,urlcolor=teal,linkcolor=navy,pdftitle={Thesis Progress Update: Routers, Datasets and Batch Modes},pdfauthor={Eren Olmez}}
+\setlength{\parindent}{0 pt}\setlength{\parskip}{4 pt}\setlength{\emergencystretch}{2 em}
+\renewcommand{\arraystretch}{1.12}
+\setlist[itemize]{leftmargin=1.2 em,itemsep=1 pt,topsep=2 pt}
+\pagestyle{fancy}\fancyhf{}\fancyhead[L]{\small\color{navy}Energy-efficient input-based model routing}
+\fancyhead[R]{\small 10 December 2026}\fancyfoot[C]{\small\thepage}\setlength{\headheight}{13 pt}
+\newcommand{\heading}[1]{\section*{\color{navy}#1}}
+\newcommand{\smallcap}[1]{{\footnotesize\color{navy}#1}\par}
+\newcommand{\fb}{\textit{fallback}}
+\tikzset{n/.style={draw=navy,fill=navy!6,rounded corners=2pt,font=\scriptsize,align=center,minimum height=0.8 cm,inner sep=2pt,text width=2.2 cm},
+ g/.style={n,draw=teal,fill=teal!10},y/.style={n,dashed,fill=yellow!12},ar/.style={-{Stealth[length=4pt]},navy}}
+\begin{document}
+\begin{center}
+{\Large\bfseries\color{navy}Thesis Progress Update}\\[3 pt]
+{Eren Olmez}\\{10 December 2026}
+\end{center}\vspace{-8 pt}
+
+The bank is now \textbf{13 frozen classifiers (bank13)}. A routed policy counts only if the 95\% lower bound of its accuracy gap to the reference stays above $-1$~pp, it is locked on a separate calibration split, and it beats a \textbf{same-share random mix}. If nothing cheaper qualifies, the policy is \textbf{fallback} (fixed reference, saving 0), never a routing win. Cascades are baselines only. CIFAR-100 reference: fixed ViT-S/16.
+
+\heading{1. The two surviving routers}
+\textbf{A. Learned-cluster router: predict the error pattern, not the class.}
+\begin{center}\begin{tikzpicture}[node distance=0.35 cm]
+\node[n](a){Image\\32$\times$32};\node[n,right=of a](b){ResNet8x2\\frozen, 128-d};\node[g,right=of b](c){MLP $128\!\to\!12$\\soft cluster $q$};
+\node[g,right=of c](d){Table $T$ ($12\times13$)\\cluster $\times$ model acc.};\node[n,right=of d](e){$E=q\cdot T$\\expected correctness};
+\node[n,below=0.5 cm of e](f){Average over seeds};\node[g,left=of f](g){Cost-aware choice\\cheapest with $E\ge E_{\mathrm{ref}}-\delta$};\node[n,left=of g](h){Chosen model\\per image};
+\foreach \u/\v in {a/b,b/c,c/d,d/e}{\draw[ar](\u)--(\v);}
+\draw[ar](e)--(f);\draw[ar](f)--(g);\draw[ar](g)--(h);
+\end{tikzpicture}\end{center}
+\smallcap{Figure 1. Inference runs left to right. Training only: 13-bit correctness records of fit images, k-means ($K=12$) initialises $T$, then MLP and $T$ are trained jointly with BCE.}
+
+It predicts which models are right \emph{together}: k-means ($K=12$) on the 13-bit correctness records of fit images gives clusters with a per-model accuracy table $T$; an MLP on frozen ResNet8x2 features gives soft membership $q$, and $E=q\cdot T$ is each model's expected correctness. It picks the cheapest model within $\delta$ of the reference, \textbf{per image}.
+
+\textbf{B. Blended class-aware router: class lookup plus direct correctness.}
+\begin{center}\begin{tikzpicture}[node distance=0.4 cm]
+\node[n](a){Image};\node[n,right=of a](b){Small CNN\\ResNet8x2 or TinyCNN};
+\node[n,above right=0.1 cm and 0.5 cm of b](c){Class head\\$p(\mathrm{class}\mid x)$};\node[n,below right=0.1 cm and 0.5 cm of b](d){Correctness head\\$h(x,m)$};
+\node[g,right=of c](e){Lookup table $A$\\$13\times100$ per-class acc.};\node[n,right=1.2 cm of e,yshift=-0.7 cm](f){Blend 0.5 / 0.5\\score per image, model};
+\node[n,right=of f,yshift=0.5 cm](g){per image\\argmax(score $-\lambda$ cost)};\node[n,right=of f,yshift=-0.5 cm](h){per batch\\mean score $-\lambda$ cost};
+\draw[ar](a)--(b);\draw[ar](b)--(c);\draw[ar](b)--(d);\draw[ar](c)--(e);\draw[ar](e)--(f);\draw[ar](d)--(f);\draw[ar](f)--(g);\draw[ar](f)--(h);
+\end{tikzpicture}\end{center}
+\smallcap{Figure 2. The same score feeds either per-image routing or a per-batch decision.}
+
+A small CNN has a class head (weights a $13\times100$ per-class accuracy table, so the true class is never used) and a correctness head; the two are blended equally. The score is used per image or averaged over a batch. Its earlier PC result (batch 64, 8-model bank: 14.8\% latency / 17.9\% energy at $-0.81$ / $-0.88$~pp) has not been repeated on bank13 or the A40.
+
+{\footnotesize\textbf{Both:} fitted only on router-fit rows no classifier trained on; budget and cost penalty locked on calibration rows; the test set has been seen before, so test numbers are follow-up comparisons.}
+
+\heading{2. Results across datasets}
+\textbf{2.1 Bank13 accuracy (\%) on each split}
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrrrrrr@{}}\toprule
+ & \multicolumn{2}{c}{CIFAR-100, 40k/10k} & CIFAR-100, 30k/20k & \multicolumn{2}{c}{ImageNet (pretrained)} & Tiny ImageNet (partial)\\
+\cmidrule(lr){2-3}\cmidrule(lr){5-6}
+Classifier & cal 2k & test 10k & cal 4k & cal 10k & V2 10k & cal 8k\\\midrule
+ResNet18 & 83.10 & 82.29 & 81.70 & 69.74 & 57.23 & 70.46\\
+ResNet34 & 86.05 & 85.58 & 84.90 & 73.26 & 60.95 & 77.05\\
+ResNet50 & 86.70 & 86.82 & 86.62 & 80.16 & 69.58 & 80.93\\
+ResNet101 & 87.95 & 88.86 & 87.95 & 81.57 & 70.48 & 84.76\\
+MobileNetV3 Small & 77.00 & 77.84 & 76.12 & 67.84 & 54.76 & 63.73\\
+MobileNetV3 Large & 83.75 & 83.38 & 81.43 & 75.17 & 63.16 & 73.68\\
+EfficientNet-B0 & 83.80 & 84.18 & 83.28 & 77.45 & 65.81 & 75.55\\
+ShuffleNetV2 x1.0 & 77.45 & 78.21 & 76.35 & 68.95 & 55.89 & 62.38\\
+ConvNeXt-atto & 83.75 & 83.60 & 82.17 & 75.13 & 63.81 & 74.49\\
+ConvNeXt-femto & 84.30 & 84.91 & 83.25 & 77.24 & 65.44 & 76.33\\
+LCNet-075 & 79.15 & 78.96 & 75.85 & 68.48 & 54.87 & 63.29\\
+MobileViT-S & 85.00 & 84.78 & 83.25 & 76.93 & 64.89 & 75.64\\
+\textbf{ViT-S/16 (IN-21k)} & \textbf{90.65} & \textbf{90.42} & \textbf{89.40} & \textbf{81.56} & \textbf{70.06} & \textbf{82.94}\\
+Oracle (best per image) & 97.60 & 97.55 & 97.25 & 91.74 & 84.99 & 94.92\\\bottomrule
+\end{tabular}\end{center}
+\smallcap{CIFAR-100 and Tiny ImageNet classifiers are fine-tuned at 128 px; ImageNet models are used as pretrained. On Tiny ImageNet the best fixed model is ResNet101 (84.76\% vs ViT-S 82.94\% on calibration), so the reference changes; router screens are not in yet (see 2.4).}
+
+\textbf{2.2 CIFAR-100: 40k classifier / 10k router rows versus 30k / 20k.}
+40k split: 8k fit / 2k calibration rows. 30k split: 16k fit / 4k calibration rows; its test set is \textbf{not opened}. Best router per cell.
+\begin{center}\footnotesize
+\begin{tabularx}{\linewidth}{@{}Xrr@{}}\toprule
+Calibration result vs fixed ViT-S & 40k / 10k & 30k / 20k\\\midrule
+Fixed ViT-S / ResNet101 accuracy & 90.65 / 87.95 & 89.40 / 87.95\\
+Cluster router, best predicted model: accuracy gap & $-0.05$ pp & $+0.08$ pp\\
+Share leaving the ViT within 1 pp: cluster / lookup / blended (same-share mix) & 59 / 40 / 47\% (38 / 25 / 31\%) & 49 / 51 / 58\% (67 / 49 / 50\%)\\
+Per-image routing, latency saving, batch 8 / 64 (overhead 0) & 13.8\% @ $-0.60$ / 16.9\% @ $-0.55$ & 17.9\% @ $-0.50$ / 17.8\% @ $-0.40$\\
+One model per batch, latency saving, batch 8 / 64 (overhead 0) & 7.9\% @ $-0.68$ / 4.1\% @ $-0.39$ & 8.0\% @ $-0.73$ / \fb\\
+Same, 0.14 ms router overhead, batch 64 (per image / per batch) & 13.3\% / 1.5\% & 14.2\% / \fb\\\bottomrule
+\end{tabularx}\end{center}
+\smallcap{A40 TensorRT FP16 costs; gap to the reference in pp after ``@''. Per-image routing assumes free regrouping into full batches (see Section 3).}
+\begin{itemize}
+\item \textbf{More fit rows do not raise the savings.} On the 30k bank the random mix leaves more of the ViT (67\% vs 38\% for the cluster router) because the ViT's lead is smaller, so the cluster router's margin shrinks to about zero; lookup and blended stay slightly ahead.
+\item \textbf{40k test follow-up (seen before).} ViT-S 90.42\%, ResNet101 88.86\%, per-image cluster router 90.36\% ($-0.06$ pp [$-0.12$, $-0.02$]). The calibration-locked policy (48\% leave the ViT) gives $-0.46$ pp [$-0.72$, $-0.20$] against $-1.77$ pp for the same-share mix.
+\end{itemize}
+
+\textbf{2.3 ImageNet (40k fit rows, 10k calibration, ImageNet-V2 as one follow-up pass).}
+Pretrained models, routers trained on pixels. ResNet101 costs more than the ViT, so it is excluded as a destination. Oracle gain over ViT-S: +10.2 pp calibration, +14.9 pp V2.
+\begin{center}\footnotesize
+\begin{tabularx}{\linewidth}{@{}Xrrrrr@{}}\toprule
+ResNet8x2, ref.\ ViT-S & Lift, 2k rows [lower] & Lift, 40k rows [lower] & Share 40k router / mix & V2 gap [95\% CI] & V2 mix\\\midrule
+Cluster & $+0.30$ [$-0.06$] & $+0.48$ [$+0.15$] & 64 / 72\% & $-0.12$ [$-0.65$, $+0.44$] & $-0.29$\\
+Direct correctness & $-0.01$ [$-0.34$] & $+0.25$ [$-0.09$] & 56 / 76\% & $-0.07$ [$-0.60$, $+0.46$] & $-0.25$\\
+Class lookup & $+0.34$ [$0.00$] & $+0.47$ [$+0.15$] & 66 / 68\% & $+0.11$ [$-0.51$, $+0.69$] & $-0.26$\\
+Blended & $-0.04$ [$-0.37$] & $+0.51$ [$+0.17$] & 66 / 72\% & $+0.11$ [$-0.45$, $+0.69$] & $-0.29$\\\bottomrule
+\end{tabularx}\end{center}
+\smallcap{Share = largest share (2\% steps) that can leave the reference with the gap's lower bound $\ge -1$ pp. Lift = router gap minus same-share mix gap (pp), calibration. No latency or energy yet: no A40 cost table for ImageNet.}
+With 2k fit rows no router has a positive lower bound; with 40k the cluster, lookup and blended routers do ($+0.15$ to $+0.17$ pp). On V2 the intervals include 0 and the mix can often move as large a share. The signal is real but small. Cascade baselines on V2 leave 36--90\% of images (first-stage cost not counted).
+
+\textbf{2.4 Tiny ImageNet (partial).}
+Split 55k / 5k / 32k / 8k (classifier-train / selection / router-fit / calibration); official validation reserved as test. \textbf{Done:} 13 classifiers, bank build, 32k-fit screen (table not yet read). \textbf{Pending:} the 8k-fit control (row-alignment check) and the three cost jobs (syntax error) are fixed in the scripts and being resubmitted, so no savings yet. Reference is ResNet101 (best fixed on fit rows).
+
+\newpage
+\heading{3. New test: batch, de-batch, DeepSets and a combined gate}
+One router (cluster head, ResNet8x2 features, 30k bank, 4k calibration rows, reference ViT-S 89.40\%), batches 8--64, A40 costs; test not opened.
+\begin{center}\begin{tikzpicture}[node distance=0.3 cm]
+\node[n,text width=1.6 cm](a1){$B$ images};\node[g,right=of a1](a2){$\varphi$ per image\\ResNet8x2 feature};\node[n,right=of a2](a3){Pool: mean, max, std};\node[g,right=of a3](a4){$\rho\to$ batch accuracy per model};\node[n,right=of a4,text width=1.8 cm](a5){$-\lambda\cdot$cost};\node[n,right=of a5,text width=1.5 cm](a6){1 model};
+\foreach \u/\v in {a1/a2,a2/a3,a3/a4,a4/a5,a5/a6}{\draw[ar](\u)--(\v);}
+\node[above=0.05 cm of a1,anchor=south west,font=\scriptsize\bfseries\color{navy}]{DeepSets: one model per batch};
+\node[n,text width=1.6 cm,below=0.7 cm of a1](b1){$B$ images};\node[g,right=of b1](b2){Route each image};\node[n,right=of b2](b3){Group by model};\node[g,right=of b3](b4){pooled: regroup across stream, free};\node[y,right=of b4,text width=3 cm](b5){within: sub-batches run in turn};
+\foreach \u/\v in {b1/b2,b2/b3,b3/b4,b4/b5}{\draw[ar](\u)--(\v);}
+\node[above=0.05 cm of b1,anchor=south west,font=\scriptsize\bfseries\color{navy}]{Batch / de-batch};
+\node[n,text width=1.6 cm,below=0.7 cm of b1](c1){$B$ images};\node[g,right=of c1](c2){$U_1$ DeepSets utility};\node[y,right=of c2](c3){$U_2$ de-batch utility};\node[n,right=of c3](c4){Gate $U_2-U_1>g$};\node[n,right=of c4](c5){de-batch or one model};
+\foreach \u/\v in {c1/c2,c2/c3,c3/c4,c4/c5}{\draw[ar](\u)--(\v);}
+\node[above=0.05 cm of c1,anchor=south west,font=\scriptsize\bfseries\color{navy}]{Combined gate};
+\end{tikzpicture}\end{center}
+\smallcap{Figure 3. Pooled and within-batch are two cost assumptions for the same per-image routing.}
+\begin{itemize}
+\item \textbf{Batch / de-batch:} route each image, regroup by model. \textbf{Pooled} assumes free regrouping across the stream; \textbf{within} runs the sub-batches of one batch in turn at real cost.
+\item \textbf{DeepSets:} one model per batch from pooled (mean, max, std) image features; the control uses the mean image score.
+\item \textbf{Combined:} a gate picks DeepSets or within-batch de-batching per batch; the threshold is locked on calibration.
+\end{itemize}
+\begin{center}\footnotesize
+\begin{tabularx}{\linewidth}{@{}Xrrrr@{}}\toprule
+Mode (calibration, in-sample lock) & Batch 8 & Batch 16 & Batch 32 & Batch 64\\\midrule
+\multicolumn{5}{@{}l}{\textbf{Latency, router overhead 0 ms}}\\
+DeepSets & 3.1\% @ $-0.20$ & 1.1\% @ $-0.07$ & \fb & \fb\\
+Mean of image scores (control) & 4.0\% @ $-0.28$ & 2.0\% @ $-0.14$ & \fb & \fb\\
+Batch / de-batch, pooled & 17.9\% @ $-0.50$ & 20.2\% @ $-0.60$ & 16.8\% @ $-0.33$ & 22.4\% @ $-0.65$\\
+Batch / de-batch, within batch & \fb & \fb & \fb & \fb\\
+Combined gate & 3.1\% @ $-0.20$ & 1.1\% @ $-0.07$ & \fb & \fb\\\midrule
+\multicolumn{5}{@{}l}{\textbf{GPU energy, router overhead 0 ms}}\\
+DeepSets & 5.6\% @ $-0.53$ & 1.3\% @ $-0.09$ & \fb & \fb\\
+Mean of image scores (control) & 1.9\% @ $-0.16$ & 2.9\% @ $-0.27$ & \fb & \fb\\
+Batch / de-batch, pooled & 22.7\% @ $-0.60$ & 17.7\% @ $-0.38$ & 17.3\% @ $-0.35$ & 17.8\% @ $-0.40$\\
+Batch / de-batch, within batch & \fb & \fb & \fb & \fb\\
+Combined gate & 5.6\% @ $-0.53$ & 1.3\% @ $-0.09$ & \fb & \fb\\\midrule
+\multicolumn{5}{@{}l}{\textbf{Latency, 0.14 ms router overhead per batch call}}\\
+Batch / de-batch, pooled & 1.2\% @ $-0.50$ & 8.7\% @ $-0.60$ & 10.0\% @ $-0.33$ & 14.2\% @ $-0.40$\\
+All other modes & \fb & \fb & \fb & \fb\\\midrule
+\multicolumn{5}{@{}l}{\textbf{GPU energy, 0.14 ms router overhead per batch call}}\\
+Batch / de-batch, pooled & 1.1\% @ $-0.40$ & 10.8\% @ $-0.62$ & 10.5\% @ $-0.35$ & 14.3\% @ $-0.40$\\
+All other modes & \fb & \fb & \fb & \fb\\\bottomrule
+\end{tabularx}\end{center}
+\smallcap{Saving versus fixed ViT-S, accuracy gap in pp after ``@''; 1 pp budget. Locking on a random half and scoring the other half gives similar numbers: pooled de-batching saves 16.7--18.3\% latency at $-0.39$ to $-0.51$ pp, in budget in 92--100\% of splits.}
+\begin{itemize}
+\item \textbf{Only pooled de-batching saves anything that survives} (16.8--22.4\% latency, gaps $-0.33$ to $-0.65$ pp; 8.7--14.2\% from batch 16 with 0.14 ms overhead), but it needs free regrouping. At real within-batch cost it falls back everywhere.
+\item \textbf{DeepSets adds little} over the mean-score control and falls back from batch 32; the combined gate never finds de-batching worth its cost.
+\end{itemize}
+
+\heading{4. Status and next steps}
+\begin{itemize}
+\item Cluster and blended routers give small but consistent lifts over the random mix; the saving that holds up so far needs per-image routing with cheap regrouping, which still has to be measured with a real implementation.
+\item Tiny ImageNet: resubmit the screens and cost jobs, then read the 32k and 8k screens and the cost tables against the ResNet101 reference.
+\item Run the locked 30k test follow-up and an A40 end-to-end measurement of regrouping cost before any claim beyond calibration.
+\end{itemize}
+\end{document}
