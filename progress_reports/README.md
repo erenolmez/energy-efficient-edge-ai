@@ -12,7 +12,8 @@ source, and experiment links.
 
 | Report date | Coverage | Files |
 | --- | --- | --- |
-| **24 November 2026** | PC batch routing versus fixed ResNet101; HPC scratch and ImageNet classifier comparisons; pruning and per-class results. | [PDF](2026-11-24/progress_report.pdf) · [Source and evidence](2026-11-24/) |
+| **10 December 2026** | Two surviving routers; bank13 results on CIFAR-100 (40k/10k and 30k/20k), ImageNet and partial Tiny ImageNet; batch, de-batch and DeepSets modes. | [PDF](2026-12-10/progress_report.pdf) · [Source](2026-12-10/) |
+| 24 November 2026 | PC batch routing versus fixed ResNet101; HPC scratch and ImageNet classifier comparisons; pruning and per-class results. | [PDF](2026-11-24/progress_report.pdf) · [Source and evidence](2026-11-24/) |
 | 6 November 2026 | Batch scaling and router training energy; GPU residency and dispatch; classifier per-class results and HPC progress. | [PDF](2026-11-06/progress_report.pdf) · [Source and evidence](2026-11-06/) |
 | 29 October 2026 | Compact routers, deployment latency and energy, residency and dispatch controls, and training-energy payback. | [PDF](2026-10-29/progress_report.pdf) · [Source and evidence](2026-10-29/) |
 | 20 October 2026 | Scalar versus correctness routing, uniform-random controls, fixed p80 comparisons, and per-class accuracy. | [PDF](2026-10-20/progress_report.pdf) · [Source and evidence](2026-10-20/) |
