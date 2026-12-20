@@ -1,0 +1,353 @@
+% Standalone guide. Compile with XeLaTeX (twice for bookmarks) or Tectonic.
+% Each diagram is native TikZ; coordinates are in millimetres.
+\documentclass[11pt,a4paper,landscape]{article}
+\usepackage[margin=16mm,top=13mm,bottom=12mm]{geometry}
+\usepackage{lmodern,amsmath,tikz,hyperref}
+\hypersetup{pdftitle={How image routers work: ten families and batch routing},pdfauthor={Thesis study notes},hidelinks}
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\definecolor{ink}{HTML}{17334A}
+\definecolor{blue}{HTML}{316A91}
+\definecolor{sky}{HTML}{EDF4FB}
+\definecolor{rust}{HTML}{A75927}
+\definecolor{peach}{HTML}{FFF1E4}
+\definecolor{muted}{HTML}{465E6C}
+\definecolor{line}{HTML}{BFCFD5}
+\definecolor{green}{HTML}{126A61}
+\definecolor{mint}{HTML}{E7F5F0}
+\renewcommand{\familydefault}{\sfdefault}
+\tikzset{box/.style={draw=blue,fill=sky,rounded corners=2.3mm,line width=.85pt,
+ inner sep=1mm,text width=42mm,minimum height=17mm,align=center},
+ rulebox/.style={box,draw=rust,fill=peach},
+ answer/.style={box,draw=green,fill=mint},
+ flow/.style={->,>=latex,draw=muted,line width=.95pt,shorten >=.4pt}}
+\newcommand{\B}[6][box]{\node[#1] (#2) at (#3,#4)
+ {\textbf{#5}\\[1.4pt]{\small\color{muted}#6}};}
+\newcommand{\go}[2]{\draw[flow] (#1)--(#2);}
+\newcommand{\chain}{\go{a}{b}\go{b}{c}\go{c}{d}\go{d}{e}}
+\newcommand{\sheet}[4]{\ifnum\value{page}>0\clearpage\fi
+\pdfbookmark[1]{#2}{pg#1}%
+{\color{blue}\small\bfseries IMAGE ROUTING\quad / \quad #1\hfill #3}\par
+\vspace{2mm}
+{\fontsize{24}{27}\selectfont\bfseries\color{ink}#2}\par
+\vspace{1.5mm}{\large\color{muted}#4}\par\vspace{4mm}
+\begin{tikzpicture}[x=1mm,y=1mm]
+\draw[rounded corners=4mm,draw=line,line width=1pt] (0,0) rectangle (263,85);
+}
+\newcommand{\training}[1]{\node[draw=muted,dashed,rounded corners=2mm,inner sep=2mm,
+text width=247mm,minimum height=17mm,align=left,font=\small] at (131.5,13)
+{\textbf{Training and setup.}\enspace #1};
+\end{tikzpicture}\par\vspace{4mm}}
+\newcommand{\notes}[4]{\begin{minipage}[t]{.475\linewidth}
+{\large\bfseries\color{blue}#1}\par\smallskip
+\fontsize{12}{16}\selectfont\raggedright #2
+\end{minipage}\hfill
+\begin{minipage}[t]{.485\linewidth}
+{\large\bfseries\color{green}#3}\par\smallskip
+\fontsize{12}{16}\selectfont\raggedright #4
+\end{minipage}\par\vfill
+{\color{line}\hrule}\vspace{2mm}
+{\small\color{muted}\textcolor{blue}{Blue: computation}\quad
+\textcolor{rust}{Orange: stored data or decision rule}\quad
+\textcolor{green}{Green: result}\hfill Examples are illustrative unless identified as measured.\quad \textbf{\thepage}}}
+
+\newcommand{\stW}{\textcolor{green}{\textbf{Routing result, qualified}}}
+\newcommand{\stF}{\textcolor{rust}{\textbf{Fallback}}}
+\newcommand{\stC}{\textcolor{blue}{\textbf{Cascade baseline}}}
+\newcommand{\stN}{\textcolor{muted}{\textbf{No routing win}}}
+\newcommand{\stD}{\textcolor{muted}{\textbf{Development screen only}}}
+
+\begin{document}
+\color{ink}
+
+
+\sheet{01}{Difficulty-based routing}{3.4.1 \quad / \quad ONE SCORE}{How much computing power does this image need?}
+\B{a}{30}{69}{Input image}{CIFAR-100, RGB}
+\B{b}{81}{69}{Feature extractor}{e.g. TinyCNN}
+\B{c}{132}{69}{Difficulty head}{one score $d(x)$}
+\B[rulebox]{d}{183}{69}{Two thresholds}{$t_1<t_2$}
+\B{e}{234}{69}{Difficulty band}{easy, medium, hard}
+\chain
+\B[answer]{f}{52}{36}{Easy: $d<t_1$}{more pruning}
+\B[answer]{g}{132}{36}{Medium: $t_1\le d<t_2$}{less pruning}
+\B[answer]{h}{212}{36}{Hard: $d\ge t_2$}{full model}
+\draw[flow] (e.south) -- (234,53) -| (f.north);
+\draw[flow] (132,53) -- (g.north);
+\draw[flow] (212,53) -- (h.north);
+\training{Run the candidate classifiers on development images. Use their errors to construct a difficulty target, such as the fraction of classifiers that failed. Train a small predictor and choose thresholds on development data.}
+\notes{What the router learns}{A router decides which classifier, or expert, should process an image. This family arranges the experts from cheap to expensive. For example, a heavily pruned network has fewer channels than the full network. A single predicted difficulty score determines which version runs.}
+{Why one score can be insufficient}{Suppose two images each defeat half the bank. One defeats every small model; the other defeats only large models. Both get the same difficulty target, even though different experts would be best. This is why we also studied predictions for each expert separately.}
+
+\sheet{02}{Direct model selection}{3.4.2 \quad / \quad ONE EXPERT ID}{Can we predict which classifier to run, just as a classifier predicts an image label?}
+\B{a}{30}{69}{Input image}{unlabelled at runtime}
+\B{b}{81}{69}{Cheap features}{one vector per image}
+\B{c}{132}{69}{Selector}{e.g. linear SVM}
+\B[rulebox]{d}{183}{69}{Highest score}{choose expert ID}
+\B[answer]{e}{234}{69}{Run one expert}{return its prediction}
+\chain
+\B[rulebox]{u}{40}{36}{Training example}{known label: cat}
+\B{v}{102}{36}{Expert outputs}{dog, cat, cat}
+\B[rulebox]{w}{164}{36}{Priority: A, B, C}{first correct is B}
+\B[answer]{t}{226}{36}{Training target}{expert B, not cat}
+\go{u}{v}\go{v}{w}\go{w}{t}
+\training{The bottom row constructs a target offline. In the Bank12 ordered variant, use the first correct expert in a fixed priority list, with a reference fallback if none is correct. The top row is the entire runtime path.}
+\notes{How the labels change}{An ordinary image classifier learns labels such as cat or truck. A direct selector learns labels such as ResNet18 or ResNet50. A decision tree, support vector machine (SVM) or neural network can learn this mapping. The expert that wins then predicts the object class.}
+{What gets lost}{In the example, both B and C were correct, but only B receives credit. A fixed priority order also need not match actual speed on a new device. If costs change, direct labels may need to be rebuilt. A correctness router keeps both successful outcomes.}
+
+
+\sheet{03}{Correctness-based routing}{3.4.3 \quad / \quad ONE SCORE PER EXPERT}{For this particular image, how likely is each classifier to be right?}
+\B{a}{30}{69}{Image}{one request}
+\B{b}{81}{69}{Encoder}{image features}
+\B{c}{132}{69}{Neural head}{$M$ raw scores}
+\B{d}{183}{69}{Sigmoid}{one per expert}
+\B{e}{234}{69}{Correctness}{$0.81,\ 0.87,\ 0.91$}
+\chain
+\B[rulebox]{r}{234}{36}{Selection policy}{consider cost}
+\B{p}{168}{36}{Chosen expert}{e.g. ResNet50}
+\B[answer]{t}{102}{36}{Classification}{one class label}
+\B[rulebox]{k}{40}{36}{Bank size}{$M=3$ in this example}
+\go{e}{r}\go{r}{p}\go{p}{t}
+\training{For each image and expert, record 1 for a correct prediction and 0 otherwise. Fit all outputs with binary cross-entropy (BCE), which penalizes confident mistakes. The true answer is needed only to make these training targets.}
+\notes{Why use sigmoid?}{If B and C both predicted cat correctly, the target is $[0,1,1]$. Independent sigmoid outputs let both receive high scores. A softmax over experts would force all scores to sum to one. That is useful for choosing a single winner, but not for representing several correct answers.}
+{Prediction and choice are separate}{The three estimates above sum to more than one, which is fine. Expert C has the highest predicted accuracy. Expert B could still win if the four-point estimated advantage of C is too small to justify its extra cost. This is the direct signal D in our R15 fusion.}
+
+\sheet{04}{Class-specific routing}{3.4.4 \quad / \quad CLASS LOOKUP}{Which experts have historically performed well on the likely object classes?}
+\B{a}{30}{69}{Image}{class unknown}
+\B{b}{81}{69}{Class predictor}{softmax over classes}
+\B{c}{132}{69}{Class probabilities}{cat 0.7, dog 0.3}
+\B{d}{183}{69}{Weighted lookup}{average over classes}
+\B{e}{234}{69}{Expert scores}{A: 0.81,\ B: 0.79}
+\chain
+\B[rulebox]{h}{45}{36}{Class table}{A: cat .90, dog .60}
+\B[rulebox]{j}{100}{36}{Class table}{B: cat .70, dog 1.00}
+\draw[flow] (h.north)--(45,52)-|(d.south);
+\draw[draw=muted,line width=.95pt] (j.north)--(100,52);
+\B[rulebox]{k}{176}{36}{Decision rule}{equal cost here}
+\B[answer]{l}{234}{36}{Select A}{higher expected score}
+\draw[flow] (e.south)--(234,49)-|(k.north);
+\go{k}{l}
+\training{Build a table of accuracy for every class and expert from development predictions. Smooth entries with little evidence toward overall expert accuracy. Train the class head on image labels. The diagram shows two classes for clarity.}
+\notes{How the arithmetic works}{For expert A, the estimate is $0.7(0.90)+0.3(0.60)=0.81$. For B it is $0.7(0.70)+0.3(1.00)=0.79$. Using the whole class distribution lets the router account for uncertainty about the object. On CIFAR-100 the sum runs over 100 classes.}
+{What the table cannot see}{Two images with the same predicted class distribution receive identical scores, even if one is blurred or partly hidden. R15 combines this class signal, C, with image-specific evidence. Our lookup selects or scores experts; it does not by itself implement an ensemble vote.}
+
+\sheet{05}{Neighbourhood and memory-based routing}{3.4.5 \quad / \quad LOCAL COMPETENCE}{Which experts were right on images that resemble this one?}
+\B{a}{30}{69}{New image}{no known label}
+\B{b}{81}{69}{Embedding}{feature vector}
+\B{c}{132}{69}{Nearest neighbours}{retrieve $k=7$}
+\B{d}{183}{69}{Count successes}{A: 6,\ B: 4,\ C: 7}
+\B{e}{234}{69}{Local competence}{$6/7,\ 4/7,\ 7/7$}
+\chain
+\B[rulebox]{m}{61}{36}{Stored memory}{features + outcomes}
+\draw[flow] (m.east)-|(c.south);
+\B[rulebox]{s}{234}{36}{Cost policy}{compare estimates}
+\B[answer]{t}{171}{36}{One expert}{or a weighted vote}
+\go{e}{s}\go{s}{t}
+\training{Store development embeddings and each expert's correct/incorrect record. During validation, exclude the query from the memory. Fit any learned feature extractor without the held-out fold. The query's own correctness is never an input.}
+\notes{What the neighbours tell us}{The lookup is not voting for cat or dog. It counts which experts succeeded nearby. If all seven neighbours were classified correctly by C, its local estimate is 1. That is evidence from seven examples, not a guarantee about the new image.}
+{Our variants}{The original R15 memory M uses 100 Euclidean neighbours. We also tried 50 cosine neighbours. The VisionDES-inspired study varies $k$, weights closer examples more heavily and compresses the memory into prototypes. Fewer stored vectors can reduce search time but remove useful detail.}
+
+
+\sheet{06}{Cluster-based routing}{3.4.6 \quad / \quad BANK12 EXAMPLE}{Can a small network recognize recurring patterns of expert success and failure?}
+\B{a}{30}{69}{Image}{$32\times32$ RGB}
+\B{b}{81}{69}{Frozen ResNet8x2}{128 features}
+\B{c}{132}{69}{Cluster head}{$128\to128\to12$}
+\B{d}{183}{69}{Soft assignment}{$q$: 12 probabilities}
+\B{e}{234}{69}{Expert estimates}{$E=qT$}
+\chain
+\B[rulebox]{t}{234}{36}{Table $T$: $12\times12$}{cluster by expert}
+\go{t}{e}
+\B{f}{169}{36}{Average estimates}{five training seeds}
+\draw[flow] ([xshift=-12mm]e.south) -- (222,52) -| (f.north);
+\B[rulebox]{g}{103}{36}{Cost choice}{$E_m\ge E_{\rm ref}-d$}
+\B[answer]{h}{37}{36}{Run one expert}{cheapest eligible}
+\go{f}{g}\go{g}{h}
+\training{Each of 8,000 fit images gives a 12-bit correctness vector. K-means initializes the table. The head and table then learn together using BCE and a cluster-usage penalty. A separate 2,000-image calibration split sets tolerance $d$.}
+\notes{What is a cluster?}{It is a group of similar expert outcomes. A cat and a truck can be grouped together if the same experts succeed on both. During inference we cannot observe those outcomes, so a network uses visual features to predict the group. Soft assignment means several groups can contribute.}
+{How the table produces a score}{If an image belongs to two groups with weights 0.8 and 0.2, and an expert succeeds 90\% and 50\% of the time in them, its estimate is 82\%. In this example five estimates are averaged before comparison with ResNet101. The cluster itself never chooses the cheapest model.}
+
+\sheet{07}{Utility and cost-aware routing}{3.4.7 \quad / \quad VALUE OF EXTRA COMPUTATION}{Is an expected improvement in accuracy worth paying for a more expensive classifier?}
+\B{a}{30}{69}{Input}{image or probe}
+\B{b}{81}{69}{Competence}{$\hat p_m(x)$ per expert}
+\B{c}{132}{69}{Utility}{$\hat p_m(x)-\beta c_m$}
+\B[rulebox]{d}{183}{69}{Compare utilities}{choose the largest}
+\B[answer]{e}{234}{69}{Expert A}{score 0.78}
+\chain
+\B[rulebox]{u}{43}{36}{Normalized costs}{A: 0.20,\ B: 1.00}
+\B[rulebox]{v}{103}{36}{Cost penalty}{$\beta=0.15$}
+\draw[flow] (u.north)--(43,52)-|(c.south);
+\draw[draw=muted,line width=.95pt] (v.north)--(103,52);
+\B{w}{167}{36}{A: estimate 0.81}{$0.81-0.15(0.2)=0.78$}
+\B{z}{228}{36}{B: estimate 0.91}{$0.91-0.15(1)=0.76$}
+\training{Fit correctness or relative-gain estimates on development outcomes. Fix costs from a stated cost table. Choose a penalty on development data, or predefine a budget and allocate using scores and costs only. Never use test accuracy to tune the rule.}
+\notes{What changes the decision?}{B offers 0.10 more estimated correctness but costs 0.80 more. At the stated penalty the extra cost counts as 0.12, so A wins. With a penalty of zero, B wins. Pairwise training instead learns which expert is preferable, and by how much, on the same image.}
+{Per-image versus global budgets}{A fixed penalty works on an arriving image. A global optimizer can compare many images and spend more on those likely to benefit most. These are different operating conditions. OCCAM cost units describe modeled savings, not measured milliseconds or joules on the Jetson.}
+
+\sheet{08}{Competence fusion}{3.4.8 \quad / \quad R15}{Can several imperfect estimates give a better answer together?}
+\B{a}{29}{53}{Shared input}{one feature vector}
+\B{b}{94}{73}{D: Direct}{image correctness}
+\B{c}{94}{53}{C: Class lookup}{class history}
+\B{d}{94}{35}{M: Memory}{local neighbours}
+\B{e}{155}{35}{I: Cluster lookup}{group outcomes}
+\draw[flow] (a.east)--(60,53)|-(b.west);
+\go{a}{c}
+\draw[flow] (a.east)--(60,53)|-(d.west);
+\draw[flow] (a.south)--(29,24)-|(e.south);
+\B[rulebox]{f}{155}{64}{R15 fusion}{learned weights}
+\draw[flow] (b.east)--(f.west);
+\draw[flow] (c.east)--(f.west);
+\draw[flow] (d.east)--(125,35)--(125,51)--(f.south west);
+\go{e}{f}
+\B{g}{224}{64}{Combined scores}{one per expert}
+\B[answer]{h}{224}{33}{Cost-aware pick}{one final expert}
+\go{f}{g}\go{g}{h}
+\training{Generate component predictions on held-out development folds. Learn nonnegative weights that sum to one by minimizing BCE against expert outcomes. Refit the components on the full development pool for the final prediction.}
+\notes{What gets fused?}{Every branch estimates the same quantity: the chance that each expert will be correct. For one expert, estimates of 0.80, 0.70, 0.90 and 0.60 give 0.75 with equal weights. The global R15 head learns a shared set of weights instead of assuming equal importance.}
+{Fusion is not an expert ensemble}{We combine estimates about experts before selecting a final classifier. We do not average seven class predictions. In the probability-input version, ResNet18 has already run to supply features. Reuse its answer if chosen; otherwise charge both it and the selected expert.}
+
+
+\sheet{09}{Cascades and hybrid routing}{3.4.9 \quad / \quad HYBRID A}{Should we answer cheaply, go straight to the reference, or ask for more evidence?}
+\B{a}{28}{53}{Input image}{before any expert}
+\B{b}{82}{53}{Small gate}{estimated benefit}
+\go{a}{b}
+\B[rulebox]{c}{149}{73}{Easy}{small benefit}
+\B[rulebox]{d}{149}{53}{Uncertain}{inside the band}
+\B[rulebox]{e}{149}{33}{Hard}{large benefit}
+\draw[flow] (b.east)--(115,53)|-(c.west);
+\go{b}{d}
+\draw[flow] (b.east)--(115,53)|-(e.west);
+\B[answer]{f}{224}{73}{Use ResNet18}{accept its answer}
+\B{g}{224}{53}{Probe ResNet18}{accept or escalate}
+\B[answer]{h}{224}{33}{Use Swin-S}{skip the probe}
+\go{c}{f}\go{d}{g}\go{e}{h}
+\training{Estimate the difference in correctness between Swin-S and ResNet18 from image features. Define a boundary and uncertainty width. The confidence variant accepts an uncertain image's ResNet18 answer if its maximum probability is at least 0.60.}
+\notes{Ordinary cascade}{A two-stage cascade always runs ResNet18 first. If confidence is high, it stops. Otherwise it runs Swin-S. A margin rule uses the gap between the two largest class probabilities. A three-stage cascade can insert an intermediate classifier such as ResNet50.}
+{What Hybrid A adds}{The gate can send a hard image directly to Swin-S, avoiding a wasted first call. For uncertain cases, the confidence branch can run both experts. Another variant uses the ResNet18 probabilities to invoke R15. The gate costs time on every image, so skipping probes must pay for it.}
+
+\sheet{10}{Dynamic ensemble selection}{3.4.10 \quad / \quad MULTIPLE FINAL EXPERTS}{When is it useful to combine answers rather than choose just one classifier?}
+\B{a}{29}{53}{New image}{shared features}
+\B[rulebox]{b}{84}{53}{Select a subset}{competence and cost}
+\go{a}{b}
+\B{c}{146}{73}{Expert A}{cat, weight 0.8}
+\B{d}{146}{53}{Expert B}{dog, weight 0.9}
+\B{e}{146}{33}{Expert C}{cat, weight 0.6}
+\draw[flow] (b.east)--(115,53)|-(c.west);
+\go{b}{d}
+\draw[flow] (b.east)--(115,53)|-(e.west);
+\B[answer]{f}{224}{53}{Weighted vote}{cat 1.4, dog 0.9}
+\draw[flow] (c.east)--(184,73)|-(f.west);
+\go{d}{f}
+\draw[flow] (e.east)--(184,33)|-(f.west);
+\training{Estimate competence using development images. Our VD9 adaptation ranks experts by local competence minus a cost penalty, keeps up to two or three with positive scores and always retains the top candidate. It weights votes by competence.}
+\notes{How the winner changes}{B is the most trusted individual expert and predicts dog. But A and C both predict cat, so their weights add to 1.4. Cat wins the ensemble vote. The weights represent historical local performance, not necessarily the classifiers' own confidence in this image.}
+{Why the cost comparison matters}{Charge all selected experts plus any separate probe. Selecting three models instead of seven can save work relative to running the full ensemble, yet still cost more than one strong classifier. Compare both baselines. This is a VisionDES-inspired adaptation, not an exact reproduction.}
+
+\sheet{11}{One decision per batch}{3.7 \quad / \quad EXECUTION EXAMPLE}{What changes when the hardware must run the same classifier on all images in a batch?}
+\B{a}{28}{55}{Batch}{$B$ images}
+\B{b}{79}{55}{Shared TinyCNN}{per-image features}
+\go{a}{b}
+\B{c}{133}{73}{Class head}{100 probabilities}
+\B[rulebox]{d}{186}{73}{Lookup table}{$8$ experts by $100$ classes}
+\B{e}{133}{49}{Correctness head}{8 scores per image}
+\draw[flow] (b.east)--(106,55)|-(c.west);
+\draw[flow] (b.east)--(106,55)|-(e.west);
+\go{c}{d}
+\B{f}{236}{55}{Blend}{per image, per expert}
+\draw[flow] (d.east)-|(f.north);
+\draw[flow] (e.east)--(f.west);
+\B{g}{236}{32}{Batch mean}{8 average scores}
+\B[rulebox]{h}{165}{32}{Subtract cost}{$S_m-\lambda c_m$}
+\B[answer]{i}{80}{32}{One winner}{runs the entire batch}
+\go{f}{g}\go{g}{h}\go{h}{i}
+\training{In the illustrated eight-expert setup, train the encoder and heads on 3,000 router-fit images. Estimate class accuracies from development data. Lock the cost penalty and accuracy allowance on a separate 2,000-image calibration split.}
+\notes{Why a batch can change the winner}{Suppose A scores 0.95 and 0.55 on two images, while B scores 0.85 and 0.80. A wins the first image, but B wins the batch with an average of 0.825 versus 0.75 before cost. If no eligible routed policy beats the fixed baseline on calibration, use the fixed fallback.}
+{Contrast with route-then-batch}{A per-image router could send the first image to A and the second to B. Route-then-batch groups those choices into separate queues. That preserves individual decisions but can create small batches or extra waiting. The routing family and the unit of execution are separate choices.}
+
+\clearpage
+\pdfbookmark[1]{Router history, part 1: Oct to Nov 2026}{histA}%
+{\color{blue}\small\bfseries IMAGE ROUTING\quad / \quad HISTORY A\hfill CHRONOLOGICAL}\par
+\vspace{1.5mm}
+{\fontsize{22}{25}\selectfont\bfseries\color{ink}Router history, part 1: Oct to Nov 2026}\par
+\vspace{1mm}{\color{muted}Eight-model HPC bank and earlier PC banks; ResNet101 is the reference unless stated.}\par\vspace{2.5mm}
+{\footnotesize\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{@{}p{19mm}p{50mm}p{140mm}p{38mm}@{}}
+{\bfseries\color{blue}When}&{\bfseries\color{blue}Family and setting}&{\bfseries\color{blue}Result, in accuracy terms}&{\bfseries\color{blue}Status}\\
+\hline
+1 Oct&Difficulty-based routing (ResNet18 pruning family, Jetson)&Under a strict 0.5 pp budget, fixed p10 beat every router (8.8--10.1\% energy saving). The routers mostly split images between p0 and one pruned level.&\stN \\[1.6mm]
+\hline
+13 Oct&Correctness routers over 213 model configurations (PC, 120 settings)&53 of 120 settings met the accuracy budget and 31 of those saved against the cheapest eligible fixed model, but no latency setting passed for all three seeds. Router accuracy is within $\pm0.3$ pp of a same-share random mix in 119 of 120 settings, and 78 of 120 used only two models. One model per batch at B128 could gain at most +0.78 pp over ResNet101.&\stN \\[1.6mm]
+\hline
+20 Oct&Same family, scalar router, compared with uniform random choice&Beat uniform random over 213 configurations in 24 of 24 settings (81.9--85.6\% against 36.3\%). That control is weak, because it includes models that are 1--22\% accurate. It shows the router learned average model quality, not per-image skill.&\stN \\[1.6mm]
+\hline
+29 Oct&Batch-1 and runtime study&At the 1 pp budget no compact router saved both latency and energy against the eligible fixed model. With a switching penalty every seed chose ResNet101 for every image.&\stF \\[1.6mm]
+\hline
+24 Nov&Routed 8-model system against fixed ResNet101 (FP16)&Latency and energy per image were 21\% lower at B64 and 26--27\% lower at B128, but accuracy was 84.02\% against 85.85\% at B64 (gap $-1.83$ pp), so the 1 pp budget was missed. The router was +0.12 pp above the same-share mix.&\stN \\[1.6mm]
+\hline
+26 Nov&Direct, blended class-aware and unified routers (PC RTX 2060, 195 held-out measurements)&Blended class-aware at B64: 14.8\% median latency saving (gap $-0.81$ pp) or 17.9\% median energy saving (gap $-0.88$ pp). Both met the budget on the median, not on every repeat. ResNet101 plus MobileNetV3-L made up 99.8\% of decisions, and a random mix with that share gives a similar gap. The unified cost-aware routers fell back to ResNet101 in every setting.&\stW\ (median only); unified: \stF \\[1.6mm]
+\hline
+26 Nov&Class lookup with the pooled 48k-derived table (PC)&Lookup-only and unified versions fell back in all ten calibration settings.&\stF \\[1.6mm]
+\hline
+Late Nov&HPC architecture screening: TinyCNN, WideCNN, Residual CNN predictors, 27 of 27 fits&Residual32 was the best class predictor at 16.25\% mean class accuracy. A val+3k lookup table narrowly beat the 3k table on the separate 2k calibration set, and a 48k table was clearly worse, because the 40k classifier-training images made some models look unrealistically good. Training and screening only, with no latency or energy measurement.&\stD \\[1.6mm]
+\hline
+\end{tabular}}
+\vfill{\color{line}\hrule}\vspace{1.5mm}
+{\scriptsize\color{muted}Gap = router minus reference, in percentage points (pp). Lift = router minus a random mix with the same model shares. Fallback means the fixed reference model was used and is never counted as a routing win. The 10k test set has been seen before, so every held-out row is a follow-up comparison, not a blind test.\hfill \textbf{\thepage}}
+
+\clearpage
+\pdfbookmark[1]{Router history, part 2: late Nov to early Dec 2026}{histB}%
+{\color{blue}\small\bfseries IMAGE ROUTING\quad / \quad HISTORY B\hfill CHRONOLOGICAL}\par
+\vspace{1.5mm}
+{\fontsize{22}{25}\selectfont\bfseries\color{ink}Router history, part 2: late Nov to early Dec 2026}\par
+\vspace{1mm}{\color{muted}Development screens on PC, then held-out A40 follow-ups; costs are measured A40 TensorRT FP16 where stated.}\par\vspace{2.5mm}
+{\footnotesize\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{@{}p{19mm}p{50mm}p{140mm}p{38mm}@{}}
+{\bfseries\color{blue}When}&{\bfseries\color{blue}Family and setting}&{\bfseries\color{blue}Result, in accuracy terms}&{\bfseries\color{blue}Status}\\
+\hline
+28--29 Nov&Pixel direct routers (tiny16, wide32, pairwise) and ARoute greedy upgrade (PC, 5k out-of-fold)&At B1, pixel routers gave lift +0.2 to +0.8 pp and 3--10\% saving at about zero gap. At B8, margin 0 kept 95--100\% of batches on ResNet101, so savings were slightly negative. Margin 2\% bought 18--30\% at $-0.7$ to $-1.2$ pp. ARoute with ResNet8 confidence gave 19--33\% at $-0.2$ to $-0.4$ pp at B1 but lost latency at B8.&\stD \\[1.6mm]
+\hline
+28--29 Nov&Feature-based and kNN routers, PERTINENCE (PC, development)&Every point within 1 pp cost more than ResNet101 once the 33--45\% router cost was counted. Every point that saved lost 1.2--4 pp.&\stN \\[1.6mm]
+\hline
+29 Nov&A40 per-request 8-way router, wide32+rank (held-out, test seen before)&B1: gap $-0.81$ pp, lift +0.10 pp (interval includes 0), saving 4.5\% latency and 10.9\% energy after 0.13 ms router cost. At B16 and above the router kept ResNet101 for 99--100\% of requests and was pure overhead (latency saving $-2$ to $-6$\%).&\stN \\[1.6mm]
+\hline
+29--30 Nov&Confidence cascades: MobileNetV3-L then ResNet101, jump cascade, batch-rerun (A40, held-out)&Cascade with 10\% escalation: +0.21 pp, saving 40.7\% latency and 52.6\% energy at B1, rising to 54.6\% at B128. At B1 the MobileNetV3-L to ResNet101 cascade gave +2.0 pp with 24.3\% latency and 35.7\% energy saving. Greedy-R8 and the two-threshold cascade were dropped from later runs. Used only as the bar a router has to beat.&\stC \\[1.6mm]
+\hline
+30 Nov&Evolved CMA-ES and GA batch routers, pertinence-GA (A40, held-out)&17 of 30 routed locks stayed within 1 pp on test and 13 missed it (worst $-1.73$ pp). Within-budget locks at B16--128 saved about 11--25\% energy or mean latency at gaps of $-0.6$ to $-1.0$ pp, using ResNet101 for 55--69\% of requests and MobileNetV3-L for nearly all the rest. Median and p90 request latency were worse than fixed ResNet101 at every B of 8 or more. B1 locks fell back.&\stW\ (B16--128 only); B1: \stF \\[1.6mm]
+\hline
+Early Dec&Routers on larger banks: bank9, 10, 11, 17 (adds LCNet-075, DINO-RN50, others; PC, A40 cost model)&No router beat the best fixed classifier at any batch size from B1 to B128. Across 226 routed locks, no B8--B128 lock had a lift interval excluding 0. Swapping to fixed DINO-RN50 saves 38--45\% latency and energy at +0.56 pp, which is more than any router added.&\stN \\[1.6mm]
+\hline
+7--8 Dec&Bank12 objective screen: BCE, utility loss, learning to defer, hinge, ABS, embeddings, integrated final router, OLA, KNORA-E, Rank, DES-KNN, DES-P, Taylor premodel&No pre-inference router passed. Learning to defer looked like a GO (20--23\% saving, $-0.20$ to $-0.25$ pp) but failed a reseed and lambda sweep. The Budget-Adaptive cascade (ResNet18 first, escalate to ResNet101) saved 43.5\% at B1 and 49--50\% at B32--128 at a gap of $-0.10$ pp.&\stN; cascade: \stC \\[1.6mm]
+\hline
+\end{tabular}}
+\vfill{\color{line}\hrule}\vspace{1.5mm}
+{\scriptsize\color{muted}Gap = router minus reference, in percentage points (pp). Lift = router minus a random mix with the same model shares. Fallback means the fixed reference model was used and is never counted as a routing win. The 10k test set has been seen before, so every held-out row is a follow-up comparison, not a blind test.\hfill \textbf{\thepage}}
+
+\clearpage
+\pdfbookmark[1]{Router history, part 3: bank12 clusters to the OCCAM bank}{histC}%
+{\color{blue}\small\bfseries IMAGE ROUTING\quad / \quad HISTORY C\hfill CHRONOLOGICAL}\par
+\vspace{1.5mm}
+{\fontsize{22}{25}\selectfont\bfseries\color{ink}Router history, part 3: bank12 clusters to the OCCAM bank}\par
+\vspace{1mm}{\color{muted}Bank12 is the current bank. Bank13 (bank12 plus ViT-S/16) was an exploratory extension whose fixed ViT becomes the reference.}\par\vspace{2.5mm}
+{\footnotesize\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.12}
+\begin{tabular}{@{}p{19mm}p{50mm}p{140mm}p{38mm}@{}}
+{\bfseries\color{blue}When}&{\bfseries\color{blue}Family and setting}&{\bfseries\color{blue}Result, in accuracy terms}&{\bfseries\color{blue}Status}\\
+\hline
+8 Dec&Cluster routers on bank12: soft latent clusters, seed ensemble, policy tree (locked test follow-up, B1, A40)&Gap $-0.93$ pp (latency lock) and $-0.98$ pp (energy lock) against ResNet101, 60\% of images leaving ResNet101 (mostly to ResNet50), saving 14.4\% and 14.2\% after router cost, lift +0.60 pp over the same-share mix. The 95\% intervals reach $-1.33$ and $-1.38$ pp, and the usage weight was picked after seeing calibration. The policy tree fell back in 5 of 5 seeds, and hard and DINO/CLIP clusters fell back or sat below the mix.&\stW\ (borderline, B1 only) \\[1.6mm]
+\hline
+7--8 Dec&Taylor et al. premodel replicated on ImageNet; joint training, Deep Sets, non-shuffled streams&Premodel: 76.1\% against 82.03\% for the best single model ($-5.9$ pp), only 0.1 pp above a random split. Joint training fell back everywhere, Deep Sets was worse than the per-image mean router, and the non-shuffled stream saved 2.3--3.0\% against about 5\% for a passing random mix.&\stN \\[1.6mm]
+\hline
+8--9 Dec&Bank13 routers: cluster, direct, lookup, blended on ResNet8x2 or TinyCNN features (calibration, then test follow-up)&With fixed ViT as the reference (90.42\% test), no router beat it on plain accuracy. The best signal was the ResNet8x2 cluster router: 48\% of images left the ViT at a test gap of $-0.46$ pp, +1.31 pp over a same-share mix, but almost all went to ResNet50. The offline cost bound allowed only 2--9\% latency saving within 1 pp. Fixed ViT instead of fixed ResNet101 gives +1.56 pp on test at about 33\% lower cost, which is larger than any router result.&\stN\ (reference swap) \\[1.6mm]
+\hline
+9--10 Dec&More router data, batch modes, strong-model removal, serving queue (30k bank, calibration)&More router data (ImageNet 40k, CIFAR 30k/20k) left routers within about 0.1 pp of the best fixed model. Honest batch and de-batch routing fell back at every batch size, and Deep Sets gave 1--5\% or fallback. Dropping the strong model raised switching but lift stayed near 0. Route-then-batch made latency worse and saved 5--17\% energy. At B1 all eight routers had +1.4 pp lift and about 8\% saving, but that lift fell to +0.10 pp on test. Focus moved to B1.&\stN \\[1.6mm]
+\hline
+11--14 Dec&Latent-cluster five-head recipe, memory-fusion R8/R15, pixel linear heads H8/H16 and P32 prototypes, NightMix grid&Cluster recipe on calibration: gap $-0.80$ pp, 40\% leaving the ViT, lift +2.8 pp, yet every timed policy on the official 10k was slower than fixed ViT. Memory added at most 0.2 pp over the cluster alone. Measured on RTX 2060 at B1, H8 gave $-0.98$ pp with 5.6\% latency and 4.0\% energy saving, equal to a router-free mix at matched accuracy. Only 1 of 9 NightMix winners met 1 pp.&\stN \\[1.6mm]
+\hline
+14--18 Dec&ImageNet-C shift and variable-quality ImageNet with the six newest routers (hist K12, R13, H8, H16)&Under shift the 1 pp lock broke in all four held-out rows ($-1.30$, $-1.50$, $-1.95$ and $-5.30$ pp), and no router beat a lookup told the true corruption type.&\stN \\[1.6mm]
+\hline
+17--18 Dec&OCCAM-bank comparison: 7 linear heads on ResNet18/34/50/101 and SwinV2-T/S/B, three seeds, official test read once&The ResNet18-first cascade beat every router: it locked on 3 of 3 seeds with 43--46\% test saving at gaps of $-0.63$, $-0.79$ and $-0.90$ pp. Among routers, hist K12 and R13 matched or slightly beat OCCAM, and R13 and R15 locked on all seeds with 11--23\% saving, while OCCAM fell back on 2 of 3. Adapted CCR (about $-50$ pp) and Taylor ($-7$ pp) failed.&Cascade: \stC. Routers: \stW\ (borderline) \\[1.6mm]
+\hline
+Open&A40 end-to-end benchmark on bank12 and the detection pilot&Not yet run. No router has a held-out A40 end-to-end win that beats a fixed classifier, so the fixed classifier remains the default.&Pending \\[1.6mm]
+\hline
+\end{tabular}}
+\vfill{\color{line}\hrule}\vspace{1.5mm}
+{\scriptsize\color{muted}Gap = router minus reference, in percentage points (pp). Lift = router minus a random mix with the same model shares. Fallback means the fixed reference model was used and is never counted as a routing win. The 10k test set has been seen before, so every held-out row is a follow-up comparison, not a blind test.\hfill \textbf{\thepage}}
+
+\end{document}
