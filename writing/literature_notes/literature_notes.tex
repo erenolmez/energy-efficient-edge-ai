@@ -1,0 +1,846 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.5cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{parskip}
+\usepackage{titlesec}
+\usepackage{hyperref}
+
+% ============================================================
+% COLORS
+% ============================================================
+
+\definecolor{darkblue}{HTML}{183047}
+\definecolor{darkgreen}{HTML}{006C69}
+\definecolor{lightgray}{HTML}{CCCCCC}
+\definecolor{darkgray}{HTML}{444444}
+
+% ============================================================
+% HYPERLINKS
+% ============================================================
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=darkblue,
+    citecolor=darkgreen,
+    urlcolor=darkgreen
+}
+
+% ============================================================
+% SECTION FORMATTING
+% ============================================================
+
+% Main research categories
+\titleformat{\section}
+    {\LARGE\bfseries\color{darkblue}}
+    {\thesection.}{0.5em}{}
+    [\vspace{5pt}\color{darkblue}\titlerule]
+
+% Individual paper titles
+\titleformat{\subsection}
+    {\large\bfseries\color{darkgray}}
+    {\thesubsection.}{0.5em}{}
+
+\titlespacing*{\section}
+    {0pt}{0pt}{20pt}
+
+\titlespacing*{\subsection}
+    {0pt}{12pt}{8pt}
+
+% ============================================================
+% NOTE BLOCK FORMATTING
+% ============================================================
+
+\newcommand{\noteblock}[1]{%
+    \par\vspace{0.5cm}
+    \noindent
+    {\small\bfseries\color{darkgreen}\MakeUppercase{#1}}\par
+    \nobreak\vspace{3pt}
+    {\color{lightgray}\hrule height 0.5pt}
+    \nobreak\vspace{5pt}
+}
+
+% ============================================================
+% LIST FORMATTING
+% ============================================================
+
+\setlist[itemize]{
+    itemsep=4pt,
+    topsep=3pt,
+    leftmargin=1.5em
+}
+
+\setcounter{tocdepth}{2}
+
+% ============================================================
+% DOCUMENT
+% ============================================================
+
+\begin{document}
+
+{\LARGE\bfseries\color{darkblue} Thesis Literature Notes}
+
+\tableofcontents
+
+% ============================================================
+% 1. DYNAMIC MODEL ROUTING
+% ============================================================
+
+\newpage
+\section{Dynamic Model Routing and Selection}
+
+\subsection{Adaptive dynamic ensemble learning with class-specific model selection for efficient and robust image classification}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item ``Traditional ensemble methods often rely on static model combinations, which fail to leverage the class-specific strengths of individual classifiers.''
+    \item Global accuracy can hide class-specific differences; classifiers have complementary strengths across categories.
+    \item Historical per-class accuracy can drive dynamic model selection, improving both efficiency and accuracy.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.55\linewidth]{figures/lit/dec_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of the dynamic ensemble learning paper (Vasheghani \& Sharifi, Knowledge-Based Systems 2025): overview of the dynamic ensemble framework.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``Image classification is a fundamental task in computer vision with critical applications in fields such as medical diagnostics, autonomous driving, and security systems.'' $\rightarrow$ [1] Krizhevsky et al., ImageNet classification with deep convolutional neural networks, NeurIPS 2012.
+    \item ``Deep learning models---particularly CNNs---have achieved impressive performance on standard benchmarks.'' $\rightarrow$ [2] He et al., Deep residual learning for image recognition, CVPR 2016, 770--778.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Alam et al., A dynamic ensemble learning algorithm for neural networks, Neural Comput Appl (2020) 8675--8690.
+    \item Sharifi et al., Dynamic ensemble learning for robust image classification: a model-specific selection strategy, 2025 (SSRN 5215134).
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Adaptive Backbone Selection for Efficient and Real-Time Vision Inference}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Per-image routing among 7 pretrained CNNs. A hand-crafted complexity score (0.6 edge + 0.4 texture) feeds a small policy network trained with REINFORCE on $R=\lambda A+(1-\lambda)(1-T_{\text{norm}})$. No accuracy budget or fallback.
+    \item GPU Backbone Manager with LRU caching and eviction, relevant to my residency and switching analysis.
+    \item Baselines are static models only (no cascade or router baselines).
+    \item \textbf{Credibility caution:} workshop paper with an internally inconsistent Table 1 and truncated accuracy and savings sentences. Do not cite its numbers; at most cite as related work.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.6\linewidth]{figures/lit/abs_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of the Adaptive Backbone Selection paper: accuracy against inference time per image (the paper's own numbers; see the credibility caution above).}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item The static ``one-size-fits-all'' deployment paradigm: one fixed backbone, MobileNet (Sandler et al., 2018) or ResNet (He et al., 2016), for every input is inefficient in energy and cost.
+    \item Layer skipping (Wu et al., 2018; Wang et al., 2018), early exiting (Teerapittayanon et al., 2016) and slimming (Yu et al., 2019) ``often require intrusive architectural modifications or complex, model-specific retraining.''
+    \item Positioning: my router is non-intrusive (frozen, off-the-shelf classifiers), unlike early exits, skipping and supernets, and unlike Mixture-of-Experts (Shazeer et al., 2017) inside one jointly trained model.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Multi-serving systems (Shen et al., VLDB 2021; Li et al., DynaSwitch, MLSys 2023): check they exist before citing.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Consistent Estimators for Learning to Defer to an Expert (Mozannar \& Sontag, ICML 2020)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Learns a classifier $h$ and a rejector $r$ that decides per input whether to predict or defer to an expert. Optimal rule (Prop.~2): defer iff $\max_y\eta_y(x)\le P(Y=M\mid X=x)$.
+    \item Deferral is treated as an extra class ($K{+}1$ outputs in one network). The cross-entropy-style surrogate is convex and consistent (Thm.~1). A cost-sensitive version $\tilde L_{CE}$ is consistent for any per-input cost vector (Prop.~1).
+    \item Joint training beats the separate confidence baseline when capacity or data are limited (CIFAR-10, WideResNet, synthetic expert; 62.33\% against 70.12\% with 2000 training points).
+    \item For my thesis: it is per-input and two-way, with no energy or latency measurement and no batching. It is theory and motivation only; a defer-to-strong rule resembles a cascade, which stays a baseline.
+    \item Testable idea: train the router with $\tilde L_{CE}$ over the 12 models, using cost vector = error plus a scaled measured cost. Consistency is per image, not per batch.
+\end{itemize}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``Our approach will be to learn two functions: a classifier that can predict the target and a rejector which decides whether the classifier or the expert should predict.'' $\rightarrow$ Sec.~1 (after Cortes et al., 2016b).
+    \item ``Learning with a reject option, rejection learning, has long been studied starting with Chow (1970) who investigated the trade-off between accuracy and the rejection rate.'' $\rightarrow$ Chow, 1970.
+    \item ``requires only adding an additional output layer to existing model architectures and changing the loss function, hence it necessitates minimal to no added computational costs.'' $\rightarrow$ Sec.~1.
+    \item The confidence baseline (Raghu et al., 2019a) ``does not allow h to adapt to the expert's strengths and weaknesses.'' $\rightarrow$ Sec.~5.1.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Geifman \& El-Yaniv. Selective classification for deep neural networks. NeurIPS 2017 (coverage-constrained, close to my accuracy budget).
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Uncertainty-guided dynamic routing for cost-efficient image classification (Rajoo, Landgraf \& Ulrich, KIT; venue not stated in the PDF)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Two frozen, independently fine-tuned CNNs: MobileNetV3-Large always runs; a 4-layer MLP router (962-d input: 960-d feature embedding, max-softmax confidence, entropy) decides per image whether to escalate to EfficientNet-B3. Tiny ImageNet: 73.89\% (small), 78.02\% (large), 78.54\% routed at $\tau=0.48$ with 30.8\% escalated, an estimated 57\% FLOPs saving.
+    \item Router target $g(x)=\mathbb 1[\hat y_b=y\wedge\hat y_s\neq y]$: escalate only when the large model \emph{fixes} a small-model error (about 0.5\% positives, weight $\approx199$), plus penalties for escalation and for cases where the small model is right and the large one wrong.
+    \item Ablation: entropy-only (79.00\%) or confidence-only (78.97\%) beats the full input set (78.56\%); the 960-d embedding adds nothing. Router accuracy is a poor proxy for system accuracy (features-only: best router accuracy, worst system accuracy 74.69\%). An oracle reaches 84.94\% with 11.1\% escalated, so the learned router uses only part of the complementarity.
+    \item For my thesis: this is a two-model cascade (small always runs, then escalate), so it is a \textbf{baseline family only}, like Budget-Adaptive Routing, never a router result. It is per-image, costs are FLOPs not measured latency or energy, there is no batching, no accuracy budget and no fallback to a fixed model.
+    \item \textbf{Caveat:} one dataset, one model pair, one run (no seeds or intervals); $\tau$ is swept and reported on the same validation images, there is no separate calibration or test split, and the 0.5\,pp gain over the large model is within what one split can give. Venue and year are not printed in the PDF; check before citing.
+    \item \textbf{Ideas to test on bank12:} (i) pairwise ``gain'' target (model $m$ right where the reference ResNet101 is wrong) as an extra head or loss for the direct router, since it matches the complementarity I already measured; (ii) a three-way target separating missed corrections from needless escalations; (iii) an oracle gap analysis over bank12 (best-case share leaving the reference at equal accuracy) to bound what any router can gain; (iv) entropy and confidence of one resident model as cheap routing features, with that model's batch cost charged, as a feature-based comparison to the pixel routers.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.85\linewidth]{figures/lit/rajoo_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of Rajoo et al.: the uncertainty-guided routing pipeline (lightweight model, MLP router on features, entropy and confidence, high-capacity model).}\\[8pt]
+    \includegraphics[width=0.7\linewidth]{figures/lit/rajoo_fig2.png}\\[2pt]
+    {\footnotesize Fig.~2 of Rajoo et al.: routed system accuracy as a function of the routing threshold.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``the trade-off shows up mainly on harder inputs, where a small model struggles once the object is partly hidden, cluttered, or easily confused with another class.'' $\rightarrow$ Sec.~1; motivates routing by input difficulty (lightweight models lose mainly on hard inputs, so the expensive model is only needed for a subset).
+    \item ``Extending the framework with an early-exit mechanism within the lightweight model itself, and testing it on datasets with a different difficulty and class-balance profile than Tiny ImageNet, are natural next steps.'' $\rightarrow$ Sec.~6 (Conclusion). Same two ideas apply to my thesis: (i) an early exit inside a bank member would cut the cost every routed input pays, but it needs retraining or modifying the classifiers, so it conflicts with my frozen, non-intrusive bank and is only a side comparison; (ii) test the router on datasets with other difficulty and class balance than CIFAR-100 (Tiny ImageNet, ImageNet-scale) and report whether the 1\,pp budget still holds.
+    \item ``None of them choose between independently trained models of different capacity using a target aligned directly with when the larger model actually helps, rather than a general notion of difficulty.'' $\rightarrow$ Sec.~1; supports routing among separate frozen classifiers and a correctness-based target rather than a difficulty score.
+    \item ``Router accuracy is not a trustworthy proxy for quality either.'' $\rightarrow$ Sec.~5.2; supports judging routers by end-to-end accuracy gap and savings, not by router accuracy.
+    \item Early exit and layer skipping ``remain bound to their backbone''; positions my frozen, non-intrusive bank next to BranchyNet (Teerapittayanon et al., 2016) and SkipNet (Wang et al., 2018).
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Guo, Pleiss, Sun, Weinberger. On calibration of modern neural networks. ICML 2017 (why confidence alone is a weak routing signal).
+    \item Xia, Snell, Griffiths. Early exiting in deep neural networks via Dirichlet-based uncertainty quantification. NeurIPS 2024 Workshop (check it exists before citing).
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Decision-Focused Learning: Through the Lens of Learning to Rank (Mandi, Bucarey, Mulamba \& Guns, ICML 2022)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Predict-then-optimize: a model predicts unknown costs, a solver then picks the decision. Training only for prediction error ignores how errors change the decision. The paper trains the predictor so the \emph{ranking} of candidate solutions under the true costs is right (pointwise, pairwise and listwise ranking losses over a sampled pool of solutions).
+    \item Experiments: synthetic shortest path, energy-cost-aware scheduling (electricity prices) and matching. Regret is comparable to existing decision-focused methods, and the size of the sampled pool trades runtime against regret.
+    \item For my thesis: this is a \textbf{training-objective idea, not a router and not a cascade}. It has no image classification, no model bank, no batching, no measured GPU latency or energy (its ``energy'' is electricity price) and no accuracy budget. Cite for the method idea only, never for routing results.
+    \item \textbf{Already tried on bank12 (low priority):} ranking, pairwise (28 model pairs, Borda) and expected-utility losses, learning to defer and the integrated utility router were screened with the 1\,pp lock and none beat the same-share random mix; the pixel router with a ranking loss improved training fit but not held-out discrimination. Not tried: a pairwise ranking loss over bank12 candidates trained on true per-batch utility with real A40 costs.
+    \item \textbf{Caveat:} the paper's problems are combinatorial with a known objective structure; my selection is a small discrete choice, so the gain may be small.
+\end{itemize}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``decision-focused learning can more generally be seen as a learning-to-rank problem, where the goal is to learn an objective function that ranks the feasible points correctly.'' $\rightarrow$ Abstract; supports training a selector for the quality of its decision rather than the accuracy of each estimate.
+    \item Controlling the size of the solution pool ``allows controlling the runtime considerably, with limited effect on regret'' $\rightarrow$ Abstract; relevant to training cost, not to inference cost.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{VisionDES: Robust and Explainable Dynamic Vision Ensemble (Juraev et al., KDD 2026)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Dynamic ensemble selection (DES) for images: embed the test image with a DINO ViT, retrieve its $k=7$ nearest neighbours from a labelled selection set (FAISS), score each classifier by its accuracy on those neighbours, keep the competent ones (KNORA-U/E rules) and fuse them by competence-weighted voting. A similarity term down-weights models whose neighbourhood does not resemble the test image.
+    \item Pools of 3--7 models on ImageNet, CIFAR-10/100 and three MedMNIST sets. ImageNet 6-model ensemble: 80.95\% $\rightarrow$ 81.25\% as weaker models are added, while soft and hard voting degrade. With 5 of 6 models attacked it keeps 51.72\%, against 26.24\% for soft voting; about 2--3 points better under distribution shift.
+    \item For my thesis: this is \textbf{related work (dynamic ensemble selection), not a router}. It fuses several selected models instead of choosing one, targets accuracy and robustness rather than cost, and has no accuracy budget, fallback, batching or measured GPU energy. Latency is higher than static ensembles (about 71\,ms per sample against 28--43\,ms).
+    \item Closest to my work: the nearest-neighbour competence memory over image embeddings is the same idea as my memory-based routers. KNORA-E, DES-KNN and OLA-type selectors were already screened on bank12 and none passed the 1\,pp lock.
+    \item \textbf{Idea to test (low priority):} a DINO-embedding neighbourhood as the competence memory for bank12, selecting a single model instead of fusing, with the DINO forward pass charged as router cost.
+    \item \textbf{Caveat:} gains are against static voting, not against the strongest single model under a cost budget; gains shrink when the models' errors overlap (CIFAR-10 small pools, noise shift); competence needs a labelled selection set.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.95\linewidth]{figures/lit/visiondes_fig2.png}\\[2pt]
+    {\footnotesize Fig.~2 of Juraev et al. (VisionDES, KDD 2026): framework with training, selection and aggregation stages.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``DES techniques take a fundamentally different approach by adaptively selecting which subset of models to use per test sample.'' $\rightarrow$ Sec.~1; cite as the vision DES reference for per-image competence from neighbours.
+    \item The pipeline (selection set, region of competence, competence score, aggregation) $\rightarrow$ Sec.~3; positions KNORA-style selectors, which build on the dynamic classifier selection survey (Cruz et al., 2018) already in my papers folder.
+    \item Do not cite its accuracy numbers for routing: they come from voting ensembles.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Ko, Sabourin, Britto. From dynamic classifier selection to dynamic ensemble selection (KNORA). Pattern Recognition 41(5), 2008.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Adaptive Deep Learning Model Selection on Embedded Systems (Taylor, Sanz Marco, Wolff, Elkhatib \& Wang, LCTES 2018)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Per-image selection of one pretrained ImageNet classifier on a Jetson TX2. A ``premodel'' (a chain of $k$-nearest-neighbour classifiers, $K=5$, on 7 cheap hand-crafted features such as edge and brightness statistics) picks which model to run; only that model then runs, so this is true pre-inference selection, not a cascade.
+    \item Pool built greedily: start with the model best for most training images (MobileNet v1, 70.75\%), add the model best on the images it fails (Inception v4), then ResNet v1 152, and stop when the gain falls below 0.5 points.
+    \item 10-fold cross-validation on the 50k ImageNet validation images: top-1 87.4\% against about 79.8\% for the strongest single model; reported +7.52\% accuracy and 1.8$\times$ lower inference time, over 2$\times$ less energy; oracle selection reaches 91.2\%, so the premodel captures about 96\% of the gain. A CNN premodel was worse (high overhead) than kNN, decision tree and SVM.
+    \item For my thesis: a per-image router with measured time and energy including the premodel's own cost, but no batching, no accuracy budget, no fallback to a fixed model, and different hardware (Jetson) and models. Cite its numbers only as that paper's own.
+    \item Already tested: the project replicated the Taylor premodel on bank12 and ImageNet and it did not pass the 1\,pp lock. The one untested angle is the greedy ``best on the remaining failures'' pool construction, as a way to choose a smaller bank12 subset (a pool-choice experiment, not a new router).
+    \item Journal extension (Sanz Marco, Taylor, Wang \& Elkhatib, ACM TECS 2019/20, \texttt{1911.04946}): same premodel and the same 87.4\% / 1.8$\times$ image result, plus machine translation (1.34$\times$ faster; weaker premodel because only about 5k sentences), selection among compressed variants of one model (1.76\% top-1 drop for 1.52$\times$ less time, closest to my pruning work), a conformal check that flags a wrong premodel choice (87.4\% caught, 5.5\% false alarms), and a larger overhead figure (premodel about 28\% of time and 11\% of energy per image).
+    \item \textbf{Caveat:} gains are mostly against weaker single models; no confidence intervals on the 5k-image folds; the selection set and test folds come from the same ImageNet validation distribution. The earlier arXiv version of the LCTES paper is no longer in my papers folder.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.5\linewidth]{figures/lit/taylor_fig3.png}\\[2pt]
+    {\footnotesize Fig.~3 of Taylor et al. (LCTES 2018): the premodel, a chain of KNN models.}\\[8pt]
+    \includegraphics[width=0.95\linewidth]{figures/lit/taylor_fig8.png}\\[2pt]
+    {\footnotesize Fig.~8 of Taylor et al. (LCTES 2018): overall performance of the approach against individual models (inference time, energy, accuracy, precision, recall and F1).}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``This paper presents an adaptive scheme to determine which DNN model to use for a given input, by considering the desired accuracy and inference time.'' $\rightarrow$ Abstract; cite as the earliest explicit pre-inference classifier-selection scheme with measured embedded time and energy.
+    \item \textbf{Which to cite:} both. LCTES 2018 for the original premodel idea and first image-classification results; ACM TECS 2019/20 for the extended results (compression, conformal check, overhead breakdown, machine translation). Use TECS as the main reference for numbers.
+    \item Premodel overhead is included in all reported time and energy $\rightarrow$ Sec.~5; supports charging the router's own cost, as in my protocol.
+    \item The oracle comparison (91.2\% against 87.4\%) $\rightarrow$ Sec.~5.2; supports reporting the oracle gap for bank12.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{IF-CNN: Image-Aware Inference Framework for CNN With the Collaboration of Mobile Devices and Cloud (Shu, Liu, Zheng \& Li, IEEE Access 2018)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Per-image selection of one CNN from a small pool before inference, inside a mobile-to-cloud offloading framework. The pool is AlexNet, GoogleNet and ResNet-50 (later MobileNet-1, MobileNet-2 and ShuffleNet), measured on two phones (Xiaomi 5, Huawei V8) on ILSVRC2012.
+    \item Selector (``RP''): a small CNN with hard parameter sharing and one head per candidate model, trained by multi-task learning to predict each model's top-1 softmax probability for the image. The cheapest model whose predicted confidence is at least a threshold $\lambda$ (0.7 or 0.8) is chosen. The selector is itself a cost, so it is kept small.
+    \item After selection, the model is split between phone and cloud (Neurosurgeon-style partition chosen from layer-wise latency regression and probed network speed), with half-float inference and lossy compression of the intermediate feature map. These parts are outside my scope.
+    \item Results as reported: against ResNet-50 the top-1 and top-5 accuracy drop only about 1\%; against a random-selection baseline (67.79\%, close to GoogleNet) selection is clearly more accurate. Model selection improves total inference performance by about 20\% over always using ResNet-50 (with the accuracy drop of about 1\%), and by about 30\% (1.7\% top-1 drop) over MobileNet-1 in the compressed-model pool, showing it is complementary to compression.
+    \item For my thesis: closest to my \textbf{direct-confidence router}, but the target is predicted softmax confidence of each model, not whether the model is correct, and the routing is per image. No batching, no calibration split, no accuracy budget or fallback to a fixed model, no GPU energy, and a threshold $\lambda$ instead of a calibrated cost trade-off. Cite its numbers only as that paper's own.
+    \item \textbf{Framing argument (motivation).} The paper opens from the observation that, in mobile-to-cloud offloading of CNN inference, there are three stages (local inference on the device, transmission of the intermediate result, remote inference in the cloud), and that the time of local inference and of data transmission remain the bottleneck for good inference performance. Shallow layers are computationally heavy and produce large intermediate data, and sending raw images is slow on poor networks (also a privacy concern). I can use this to argue that offloading does not remove the cost at the edge, so reducing the work done locally per input, by picking a cheaper adequate model before running it, is a direct response. This supports \emph{cheap on-device model selection instead of offloading}. It is a motivation, not evidence for my router: the paper's setting is mobile GPUs and network partitioning, not a batch-level router on a fixed GPU.
+    \item \textbf{Idea to test (low priority):} their ``cheapest model above a predicted-confidence threshold'' rule as a baseline against my calibrated cost-penalty routers on bank12, with the selector cost charged. The confidence-regression target could also be compared with my correctness target.
+    \item \textbf{Caveat:} only three models of very different strength (the weakest, AlexNet, is far below ResNet-50), so large gains are easy; no confidence intervals; test numbers come from the same ImageNet validation set that is used to evaluate the selector; the latency gain depends on the network-speed settings.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.5\linewidth]{figures/lit/ifcnn_fig2.png}\\[2pt]
+    {\footnotesize Fig.~2 of IF-CNN (Shu et al., IEEE Access 2018): overview of the framework, with the recognition predictor inside the model selector.}\\[8pt]
+    \includegraphics[width=0.4\linewidth]{figures/lit/ifcnn_fig3.png}\\[2pt]
+    {\footnotesize Fig.~3 of IF-CNN: the multi-task learning architecture of the recognition predictor (RP).}\\[8pt]
+    \includegraphics[width=0.5\linewidth]{figures/lit/ifcnn_fig9.png}\\[2pt]
+    {\footnotesize Fig.~9 of IF-CNN: share of AlexNet, GoogleNet and ResNet-50 chosen after model selection, for thresholds $\lambda=0.7$ and $\lambda=0.8$.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``The time cost of local inference and data transmission are still the bottleneck in reaching the desirable inference performance.'' $\rightarrow$ Abstract and Sec.~I; cite (paraphrased) as motivation for avoiding offloading and doing cheap local model selection. Do not quote the whole passage.
+    \item ``We first build a model pool consisting of CNN models with different complexities. The most efficient one from such candidate models is selected to process the corresponding image.'' $\rightarrow$ Abstract; cite as early image-aware model selection with a learned predictor, alongside Taylor et al.
+    \item Selection with a multi-task selector, one head per candidate $\rightarrow$ Sec.~III; supports a shared encoder with per-model heads, as in my blended router.
+    \item \textbf{Citation hygiene for the offloading background.} Keep this to one short background paragraph; offloading is not my method. Cite each claim from its own source: Kang et al., Neurosurgeon (ASPLOS 2017), for splitting a CNN between device and cloud according to network conditions; Ran et al., ``Delivering deep learning to mobile devices via offloading'' (Workshop on Virtual Reality and Augmented Reality Network, 2017), only for the sentence that sending raw images to the cloud is sensitive to the network; Shu et al.\ (IF-CNN) for the claim that local inference and transmission remain the bottleneck. IF-CNN's bibliography entry [4] is the 2017 Ran et al.\ workshop paper, not DeepDecision (INFOCOM 2018), which is a different paper, so do not swap them. Do not cite IF-CNN for what Neurosurgeon or Ran et al.\ showed.
+    \item \textbf{Terminology.} IF-CNN calls per-input model choice ``image-aware'' inference. I can use ``image-aware'' alongside ``input-adaptive'' for my routers and cite IF-CNN for the term.
+    \item \textbf{Compression background citations (for the pruning chapter), checked against IF-CNN's bibliography.} Cite each from its original source, not through IF-CNN. [6] Cheng, Wang, Zhou \& Zhang, survey of model compression and acceleration, arXiv 1710.09282 (2017); the IEEE Signal Processing Magazine 2018 paper by the same authors is a shorter, related overview and is not the same text, so cite whichever version I actually read, and check the peer-reviewed one before preferring it. [9] Han, Mao \& Dally, Deep Compression (ICLR 2016), essential; already in my papers folder (\texttt{compression/1510.00149v5.pdf}). [10] is \textbf{not} Li et al.\ (Pruning Filters); it is Lu, Rallapalli, Chan \& La Porta, ``Modeling the resource requirements of convolutional neural networks on mobile devices'' (arXiv 1709.09503, 2017), which IF-CNN cites for the claim that weight pruning and quantization speed up fully-connected layers but not convolutional ones. That claim is useful as a one-line motivation for \emph{structured} pruning, but cite Lu et al.\ for it, and cite Li et al.\ (Pruning Filters, ICLR 2017) separately only for filter pruning itself. Optional, one line if quantization comes up: [11] Zhu et al., Trained Ternary Quantization (ICLR 2017); [12]--[14] BinaryConnect (Courbariaux et al., NeurIPS 2015), Binarized Neural Networks (Courbariaux et al., arXiv 1602.02830) and XNOR-Net (Rastegari et al., ECCV 2016). Low priority: [15] Wu et al., Quantized CNNs for mobile devices (CVPR 2016).
+    \item The selector's own cost is part of the total, and selection is complementary to compression $\rightarrow$ Sec.~IV; supports charging router cost and combining routing with pruning.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Lu, Rallapalli, Chan \& La Porta. Modeling the resource requirements of convolutional neural networks on mobile devices. arXiv 1709.09503, 2017 (IF-CNN ref.\ [10]; not in my papers folder). Read if I use the claim that unstructured pruning does not speed up convolutional layers.
+    \item Li, Kadav, Durdanovic, Samet \& Graf. Pruning filters for efficient ConvNets. ICLR 2017 (structured pruning; not in my papers folder).
+    \item Cheng, Wang, Zhou \& Zhang. A survey of model compression and acceleration for deep neural networks. arXiv 1710.09282, 2017 (IF-CNN ref.\ [6]; not in my papers folder).
+    \item Ran, Chen, Liu \& Chen. Delivering deep learning to mobile devices via offloading. Workshop on Virtual Reality and Augmented Reality Network, 2017 (IF-CNN ref.\ [4]; not in my papers folder). Read only if the offloading paragraph needs it.
+    \item Kang et al. Neurosurgeon: Collaborative intelligence between the cloud and mobile edge. ASPLOS 2017 (cited as [5] in IF-CNN; not in my papers folder).
+    \item Howard et al. MobileNets: Efficient convolutional neural networks for mobile vision applications. arXiv 1704.04861, 2017 (used in their second pool; not in my papers folder).
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{PERTINENCE: Input-based Opportunistic Neural Network Dynamic Execution (Shende, Ananthanarayanan \& Traiola, IEEE Access 2026)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Per-image \textbf{router} over pretrained models (not a cascade): a dispatcher picks one model before inference and only that model runs. The dispatcher is a pretrained feature extractor (the backbone of one of the pool models) plus a single trained fully-connected layer, trained on relabelled images where the label is the cheapest pool model that classifies the image correctly. Models are fixed; no retraining.
+    \item Penalty matrices in the loss and class-weighting schemes steer the dispatcher toward accuracy or toward fewer operations. A multi-objective genetic algorithm (NSGA-II, 50 generations, penalties in $[0,100]$) explores these settings and returns a Pareto front of accuracy against MFLOPs. The cost counts the dispatcher (feature extractor and FC layer) as well as the chosen model.
+    \item Evaluated on CIFAR-10 and CIFAR-100 with CNN pools, TinyImageNet with ViT pools, and a YOLO traffic case study. Reported: comparable or higher accuracy than the best single model with up to 36\% fewer operations (for example, CIFAR-10 95.2\% at 36.3\% fewer MFLOPs; ViT-L 88.11\% against 88.05\% with 3.99\% fewer operations). A CIFAR-10 oracle over resnet8/14/20 would save 62\% of MFLOPs and gain 6\% accuracy, used as motivation.
+    \item \textbf{Their Table I: which CIFAR-10 test images each model gets right} (10{,}000 test images; resnet8, resnet14, resnet20; motivation only, since it is on the test set).
+    \begin{center}
+    \small
+    \begin{tabular}{ccc r}
+    \hline
+    resnet8 & resnet14 & resnet20 & images \\
+    \hline
+    right & right & right & 6320 \\
+    right & right & wrong & 228 \\
+    right & wrong & right & 256 \\
+    right & wrong & wrong & 143 \\
+    wrong & right & right & 1759 \\
+    wrong & right & wrong & 237 \\
+    wrong & wrong & right & 527 \\
+    wrong & wrong & wrong & 530 \\
+    \hline
+    \end{tabular}
+    \end{center}
+    Derived from it (I checked the sums): resnet8 is right on 6947 images (69.5\%), resnet14 on 8544 and resnet20 on 8862; an oracle that always picks a correct model reaches 9470, which is 6.1 points above resnet20. In 608 images resnet20 is wrong while a smaller model is right, and 143 images are right only with resnet8. Takeaway: the cheapest model is enough for most images and the models' errors overlap only partly, which is what makes routing worthwhile. This is the same kind of analysis as my error-overlap and oracle-ceiling plots for bank12.
+    \item \textbf{Classification and detection.} Yes, it covers both, but the detection part is different in kind. The case study is road-occupancy estimation from 15\,fps intersection camera video on a Jetson AGX Orin. The dispatcher chooses among four detectors, TinyYOLOv3, YOLOv3-320, YOLOv3-416 and YOLOv3-608, with a ResNet8 feature extractor (173 MFLOPs per frame). So it does route between detectors, not between classifiers. The dispatcher is not run on every frame: it is invoked every $D$ frames (static mode) or when a lightweight change detector (pixel and histogram differences, threshold 0.016) says the scene changed (dynamic mode), and the chosen detector is reused until the next invocation. With $D=1$ the best solutions reach 77.44\% against 75.41\% for YOLOv3-608 with 19.5\% fewer MFLOPs; with $D=15$ the reported gain is about 0.6--2.4 points of accuracy, 5--9\% lower power and 2--7\% lower inference time than YOLOv3-608 (57.65\,ms, 5613\,mW). The reported ``accuracy'' for this task appears to be on the occupancy output rather than detection mAP; check the definition before quoting it.
+    \item \textbf{The dispatcher backbone and the pool change with every task and dataset.} CIFAR-10: feature extractor resnet8, resnet14 or shufflenetv2\_x0\_5 (each tried separately), pools of 2--4 from the Pareto front (shufflenetv2\_x0\_5, resnet14, vgg11\_bn, vgg16\_bn at 95\%), over 25 subsets and 400+ solutions. CIFAR-100: a single extractor, shufflenetv2\_x0\_5 (Fig.~9 and Table~V), with pools of two and then four models: pool mobilenetv2\_x0\_75, mobilenetv2\_x1\_4, shufflenetv2\_x0\_5 and repvgg\_a2. TinyImageNet: an ImageNet-pretrained ResNet50 extractor, pools of DeiT-S, DeiT-B, ViT-L, Swin-Base, DeiT-B-distilled and CaiT-S36 in two sets. Traffic video: ResNet8 (173 MFLOPs per frame) over TinyYOLOv3 and YOLOv3-320, 416 and 608.
+    \item \textbf{How the backbone is chosen: no stated rule.} The paper says only that the extractor is the backbone of one of the pool's state-of-the-art models. The one stated reason is for the ViTs: ResNet50 costs about 2\% of the FLOPs of the smallest ViT (DeiT-S) and 0.055\% of the largest (ViT-L), so the dispatcher stays cheap. For CIFAR-10 the extractor is a swept choice: several are tried and compared. An extractor also limits the pool: with resnet14 features the dispatcher never picks resnet8, only equal or more accurate models. There is no tuning procedure or selection criterion, so this is a design choice by the authors, not a method I can reuse.
+    \item \textbf{Dispatcher size (Table V of the paper).} Dispatcher cost per image, feature extractor plus FC layer: CIFAR-10 ResNet8 5.94 MFLOPs, ResNet14 13.50, ShuffleNetV2 0.5$\times$ 24.00; CIFAR-100 ShuffleNetV2 0.5$\times$ 24.17; TinyImageNet ResNet50 73.54; traffic video ResNet8 173 MFLOPs per frame (larger input). When the selected model is the feature extractor itself, its features are reused and only the FC layer is added (0.04--0.10 MFLOPs). The paper reports MFLOPs and memory, not parameter counts of the extractors, and I did not find the dispatcher's cost expressed as a share of the cheapest pool model. I did not check how these costs compare with the cheapest pool models.
+    \item \textbf{Test-set use.} The genetic search scores each candidate dispatcher on the test set; the final population is then evaluated on a validation set not used for training or the search. So selection of the penalty settings (and, if the backbone was compared the same way, of the backbone) happens on test data. Treat the reported fronts as optimistic.
+    \item For my thesis: closest to my \textbf{direct-correctness router}, with ``cheapest correct model'' as the training target. The differences: MFLOPs as the main cost (time and power only in the Jetson case study), no batches, no accuracy budget, no calibration split and no fallback to a fixed model. The temporal invocation interval and change detector are a video-specific idea and do not apply to independent images.
+    \item \textbf{Idea to test (low priority):} the penalty-weighted ``cheapest correct model'' label and a Pareto sweep as an alternative to my cost-penalty calibration, for comparison only.
+    \item \textbf{Caveat:} the genetic search scores each candidate on the test set, and only the final population is checked on a separate validation set, so the reported front is partly selected on test data; cost is MFLOPs, which need not track latency or GPU energy; gains over the best single model shrink for strong pools (up to 36\% is the best case); I read the results quickly, so check the numbers before quoting them.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.5\linewidth]{figures/lit/pert_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of PERTINENCE (Shende et al., IEEE Access 2026): MFLOPs against accuracy for three CNNs on CIFAR-10, with the ideal input dispatcher.}\\[8pt]
+    \includegraphics[width=0.5\linewidth]{figures/lit/pert_fig2.png}\\[2pt]
+    {\footnotesize Fig.~2 of PERTINENCE: the dispatcher (input feature extraction, then predictor selection).}\\[8pt]
+    \includegraphics[width=0.55\linewidth]{figures/lit/pert_fig9.png}\\[2pt]
+    {\footnotesize Fig.~9 of PERTINENCE: solutions found on CIFAR-100 with the ShuffleNetV2 0.5$\times$ feature extractor and different model pools (black: PERTINENCE, green: individual CNNs, red: Pareto front).}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``Dynamically select, from a set of pre-trained models, the most lightweight one that correctly processes a given input.'' $\rightarrow$ Abstract; cite as a recent per-image routing method over fixed pretrained models with the dispatcher cost included, alongside Taylor et al.\ and IF-CNN.
+    \item The ideal-dispatcher analysis (Table I, Fig.~1) $\rightarrow$ Sec.~II; supports reporting oracle selection as an upper bound.
+    \item The YOLO case study $\rightarrow$ Sec.~IV; cite only to show per-input selection also applies to detection and video, not for my classification numbers.
+    \item Do not cite its MFLOP savings as latency or energy savings.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Deb et al. A fast and elitist multiobjective genetic algorithm: NSGA-II. IEEE Trans.\ Evolutionary Computation, 2002 (the search used for the Pareto front; read only if I use it).
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Bayes-Consistent Losses for Adaptive Inference in Classification (Liu, Regol, Valkanas, Rebeschini \& Coates, arXiv 2610.39709, 2026)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Mainly a \textbf{theory paper on routers}. It covers a flat (single-stage) router, which picks one classifier from the input alone as mine do, and a cascade router, which defers stage by stage. Not an image-classification system.
+    \item Problem: train the classifiers and the router \emph{jointly} so that the result is provably right under a cost-sensitive zero-one loss (error plus a per-model cost). Separate training (classifiers first, then a threshold or router) can waste capacity because each classifier is trained on inputs that will never be routed to it.
+    \item Method: hinge-based surrogate losses for the flat and the cascade case, with linear calibration bounds (Theorems 3.1 and 3.2), which gives Bayes consistency: minimizing the surrogate recovers the optimal cost-sensitive risk. A matching lower bound shows the cascade constant is tight. A second contribution is a post-training step using prediction-powered inference (PPI), which uses unlabeled data to refine a trained flat router when labelled data is scarce, with a guarantee that it is never worse than the starting router (Theorem 4.1).
+    \item Experiments: synthetic data (learned routes match the Bayes-optimal ones; PPI corrects routing errors when labels are scarce) and LLM pools on CommonsenseQA and GSM8K (LLaMA 3 1B, 70B, 405B and Qwen 2.5 1.5B, 32B, 72B; 80/10/10 split). As cost rises, more questions go to the cheapest model. The paper states (Appendix G) that the losses reach the lowest empirical cost-sensitive risk against separate-training and joint-training baselines; I did not open those tables.
+    \item Router and pool: the router is a small MLP (768 $\rightarrow$ 128 $\rightarrow$ $T$ outputs, with batch normalisation) on a sentence embedding of the prompt (all-mpnet-base-v2). The classifiers are small MLPs on the prompt embedding plus an embedding of each LLM's answer. The LLMs themselves are fixed and are not the classifiers. No image datasets, no measured latency or energy; cost is a fixed number per model.
+    \item \textbf{What I have and have not tried.} The closest thing I tried is the unified cost-aware router, which learns a cost-aware batch adjustment over frozen classifiers; it fell back to the fixed model on the PC. I have \textbf{not} tried joint training of classifiers and router, these surrogate losses, or PPI. Cascades appear in my work only as baselines. My bank is frozen, so joint training would mean retraining or fine-tuning bank models, which changes the setup.
+    \item \textbf{Idea to test (low priority):} PPI on a trained flat router (for example the direct-correctness router) using unlabelled images, to see whether it reduces the calibration-to-test gap when the 3k router-training labels are the limit. This needs no retraining of the bank.
+    \item \textbf{Caveat:} theory first, with the real experiments on LLM text tasks only; cost is not measured; the guarantees hold for the paper's losses and model classes, not for my calibrated cost-penalty rule; the PPI guarantee depends on a confidence-interval gap condition that I did not check on my data.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.9\linewidth]{figures/lit/liu_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of Liu et al.: flat router (left) against cascade router (right).}\\[8pt]
+    \includegraphics[width=0.75\linewidth]{figures/lit/liu_fig4.png}\\[2pt]
+    {\footnotesize Fig.~4 of Liu et al.: classifier accuracy and routing fractions on GSM8K for three cost configurations.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``Adaptive inference systems balance accuracy and inference cost by routing inputs to models with varying capabilities.'' $\rightarrow$ Abstract; cite for the flat-router versus cascade-router distinction, which supports treating cascades as baselines and my routers as flat.
+    \item The motivation for joint training (separate training is sample-inefficient) $\rightarrow$ Sec.~1; cite as the reason a frozen-bank router is a limited setting, and as a possible future direction.
+    \item The PPI procedure $\rightarrow$ Sec.~4; cite only if I test PPI on my router.
+    \item Do not cite its LLM results as evidence for image routing, or its theory as a guarantee for my calibrated routers.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Mozannar \& Sontag. Consistent estimators for learning to defer to an expert. ICML 2020 (already in my notes, Sec.~1.3).
+    \item Regol et al. (2025) and Pugnana et al. (2025), joint training of two classifiers with a deferral rule (cited in this paper; not in my papers folder).
+    \item Jitkrittum et al. When does confidence-based cascade deferral suffice? NeurIPS 2023 (when a confidence threshold is enough for routing; relevant to my confidence-baseline argument; not in my papers folder).
+    \item Regol, Chataoui \& Coates. Jointly-learned exit and inference for a dynamic neural network. ICLR 2024 (exit gates trained together with the classifiers; not in my papers folder).
+    \item Kubaty et al. How to train your multi-exit model? Analyzing the impact of training strategies. ICML 2025 (not in my papers folder).
+    \item Han et al. Learning to weight samples for dynamic early-exiting networks. ECCV 2022 (per-sample loss weights; not in my papers folder).
+    \item Yu, Li, Hua, Huang \& Shi. Boosted dynamic neural networks. AAAI 2023 (not in my papers folder).
+    \item Optional, LLM cascades only: Chen, Zaharia \& Zou. FrugalGPT: how to use large language models while reducing cost and improving performance. TMLR 2024.
+    \item Skipped on purpose: the learning-theory and human-deferral citations in this paper's related work (Bayes-consistency foundations, H-consistency bounds, Madras, Keswani, Wilder, Verma and Mao papers). Mozannar \& Sontag covers them for my purposes.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{OCCAM: Towards Cost-Efficient and Accuracy-Aware Classification Inference (Ding, Xu \& Lakshmanan, arXiv 2406.04508, 2025)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item A \textbf{router}, not a cascade: each query is assigned to one classifier before inference, under a user cost budget. It is training-free.
+    \item Problem: given a bank of pretrained classifiers with different costs, choose which one answers each query so that total accuracy is maximised under the budget.
+    \item Method: (1) pre-compute each classifier's correctness on labelled validation samples; (2) for each test query, find its nearest neighbours among those samples in an embedding space (the last-layer output of a model trained on the target dataset, ResNet-18 in the example) and average their correctness to estimate each classifier's accuracy on that query; (3) solve an integer linear program (HiGHS) over all queries at once, a multiple-choice knapsack, to get the assignment under the budget. The estimator is proved asymptotically unbiased under assumptions (IID data, ``well-separated'' classes).
+    \item Pool and data: ResNet-18, 34, 50, 101 and SwinV2-T, S, B (frozen ImageNet backbones; on CIFAR-10, CIFAR-100 and Tiny ImageNet only the last layer is trained, on ImageNet-1K the pretrained models are used directly). Costs are measured latency and dollar price on one V100, not GPU energy.
+    \item \textbf{Frozen bank, plug-in property.} The classifiers are fixed, and the paper contrasts itself with mixture-of-experts, whose gate must be retrained when experts are added, updated or removed. Adding a model to OCCAM needs no retraining, only a pass over the labelled samples to record that model's correctness. This is the property I want from my own routers.
+    \item Results as reported: about 40\% cost reduction with up to 0.56\% accuracy drop on CIFAR-10 and up to 0.62\% on CIFAR-100, against always using SwinV2-B; on Tiny ImageNet at least 0.5\% higher accuracy than the baselines, and about 1.1\% above FrugalMCT and 1.3\% above the best single model at a 40\% cost reduction.
+    \item For my thesis: closest to my \textbf{class-lookup router} (a per-neighbour correctness table over a frozen bank, instead of a per-class one), and a direct reference for per-query assignment under a budget. Differences: a cost budget instead of an accuracy tolerance with fallback to a fixed model, no calibration split, a joint (transductive) solve over all queries, and no GPU energy.
+    \item \textbf{Already compared in this project.} I ran a comparison of my routers against OCCAM on OCCAM's own bank (its 7 linear heads, its 30k/20k/10k split, its logits and dollar costs); files are in \texttt{tez\textbackslash occam\_compare} (design in \texttt{design\_and\_commands.md}, tables from \texttt{final\_table.py}) and the write-up is in the 10 Dec project briefing, Part 1. Findings recorded there, to re-check against the result files before quoting: my histogram and R13/R15 routers on ResNet-18 features are on par with or slightly better than OCCAM at a 40\% cost cut and clearly better at 10--20\%; OCCAM only wins on saving under the locked one-point rule, on one of three seeds; OCCAM's own protocol uses test labels in its standard-deviation term (an effect of about 0.05--0.3 points that can flip a fallback into a route); and the choice of reference model matters (SwinV2-S beats SwinV2-B on test). That comparison is on the authors' bank with their dollar costs, not on bank13 or measured A40 costs, which has not been run. I did not copy numbers into this note.
+    \item \textbf{How OCCAM measures cost.} Cost is in US dollars, not measured energy: the paper takes the price per hour of an Azure ML NC6s v3 instance (one V100 GPU, \$3.06 per hour) and multiplies it by the measured latency for 10{,}000 queries (Table~1: for example ResNet-18 88.9\,s, SwinV2-B 610.6\,s), then reports the normalised cost relative to the largest model. Its stated reasons: FLOPs ``has been found to not correlate well with wall-clock latency, energy consumption, and dollar costs, which are of more practical interest to end users'', and ``dollar costs usually highly correlate with inference latency on GPUs''. Energy is mentioned only in that sentence and is never measured. The inference batch size is not stated in the text I read (500 appears only as a training batch size), and CPU cost is ignored because CPUs are much cheaper. \textbf{Router overhead} is analysed separately (Appendix A.8, on Tiny ImageNet): the nearest-neighbour search takes 8.68\,s and the HiGHS ILP solve 15.1\,s for 10{,}000 test images, against 88.9\,s for the smallest model and under 2.5\% of the largest model's 610.6\,s, so the authors call it negligible. I did not see it added to the cost axis of the reported curves, nor the cost of computing the embeddings used for the neighbour search. For me this means OCCAM's costs are measured latency priced in dollars on a V100, so they must be re-measured (latency and GPU energy on the A40) before any cost claim is compared with mine.
+    \item \textbf{The well-separation assumption.} OCCAM's accuracy estimator is guaranteed only if the data are $r$-separated: images of different classes are at least some distance $r$ apart in the chosen metric, so a small change to an image does not change its class (Definition 4.1, taken from Yang et al., NeurIPS 2020, who observed it for real image datasets). The authors check it empirically on Tiny ImageNet in their appendix (Figures 5 and 6). I should state it as an assumption when I compare against OCCAM, and note that it concerns the embedding space and metric, not only the dataset.
+    \item \textbf{Which shortcomings the paper admits, and which are only mine.} Stated by the authors (Sec.~6, Limitations): (i) the task must be well separated, and for other tasks such as sentiment analysis the open problem is choosing a representation that keeps the separation; (ii) the data must be IID, with training and validation splits sampled from the same population, and ``it is an interesting question how to adapt our approach to accommodate data drifts or out-of-distribution data''; (iii) it optimises average accuracy, which may be inadequate for sensitive uses, where it suggests a min-accuracy objective. The guarantees are described as asymptotic throughout (asymptotically unbiased and low-variance estimator, Lemmas 4.5 and 4.6), and the authors address overestimation from selection bias by subtracting $\lambda\sigma_i$ from each estimate (Sec.~4). \textbf{Not stated by the paper, my own critique:} that neighbours mislead near class borders or for hard images (the paper only shows the estimation error shrinking as the sample grows, Appendix A.3, and relies on well-separation); new classes at test time (not discussed, only drift and out-of-distribution data in general); and the absence of a fallback to a fixed model or of a separate calibration split (the paper tunes $\lambda$ on its validation set and has no accuracy-tolerance fallback).
+    \item \textbf{Caveat:} assumes IID data and well-separated classes; optimises average accuracy only; the neighbour search needs a good embedding and labelled samples from the same distribution; the reference for the cost-reduction claim is SwinV2-B, which was not the best fixed model on test in my re-run.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.9\linewidth]{figures/lit/occam_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of OCCAM (Ding et al., 2025): (a) accuracy against classifier size, (b) classifier agreement frequency, (c) OCCAM cost-accuracy curve, on Tiny ImageNet.}\\[8pt]
+    \includegraphics[width=0.9\linewidth]{figures/lit/occam_fig2.png}\\[2pt]
+    {\footnotesize Fig.~2 of OCCAM: pre-compute samples, estimate accuracy with nearest neighbours, then compute the optimal model portfolio under the budget.}\\[8pt]
+    \includegraphics[width=0.95\linewidth]{figures/lit/occam_fig3.png}\\[2pt]
+    {\footnotesize Fig.~3 of OCCAM: accuracy-cost trade-offs of OCCAM and the baselines at different cost budgets.}\\[8pt]
+    \includegraphics[width=0.9\linewidth]{figures/lit/occam_table2.png}\\[2pt]
+    {\footnotesize Table~2 of OCCAM: accuracy drop at 10, 20 and 40\% cost reduction against the largest model (SwinV2-B), per dataset.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item ``A principled approach to compute the best classifier assignment strategy over classification queries so that the aggregated accuracy is maximized, under user-specified cost budgets.'' $\rightarrow$ Abstract; cite as the training-free, nearest-neighbour accuracy-estimation router over frozen classifiers.
+    \item The contrast with mixture-of-experts $\rightarrow$ Sec.~2; cite for the plug-in property of a frozen bank.
+    \item The limitations section (well-separated classes, IID data, average accuracy) $\rightarrow$ Sec.~6; cite when stating my own assumptions.
+    \item Do not cite its cost numbers as GPU energy or end-to-end latency.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Chen, Zaharia \& Zou. Efficient online ML API selection for multi-label classification tasks. ICML 2022 (this is FrugalMCT, OCCAM's strongest baseline and ``Chen et al., 2022''; it trains a model to select classifiers, which OCCAM criticises as needing elaborate configuration and having no guarantees; not in my papers folder). Do not confuse it with the earlier FrugalML (Chen, Zaharia \& Zou, NeurIPS 2020).
+    \item Yang, Rashtchian, Zhang, Salakhutdinov \& Chaudhuri. A closer look at accuracy vs.\ robustness. NeurIPS 2020 (source of the well-separation / $r$-separation observation for image datasets that OCCAM's guarantee relies on; worth reading if I cite that assumption; not in my papers folder).
+    \item Low priority: Singh \& Singh. Image classification: a survey. Journal of Informatics Electrical and Electronics Engineering 1(2), 2020 (a general survey cited only for ``image classification is well studied''; do not cite).
+    \item ThinkingViT: Matryoshka thinking vision transformer for elastic inference (arXiv 2507.10800; CVPR 2026). Found among papers citing OCCAM; a recent elastic-ViT example that runs the same model at several sizes. Not in my papers folder.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Dynamic Classifier Selection: Recent Advances and Perspectives (Cruz, Sabourin \& Cavalcanti, Information Fusion 2018)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item A \textbf{survey with an empirical comparison}, not a router or a cascade. It covers dynamic selection (DS): for each query, pick the most competent classifier (dynamic classifier selection, DCS) or subset of classifiers (dynamic ensemble selection, DES) from a pool, using the classifiers' accuracy in a local region around the query.
+    \item Taxonomy (Fig.~4): (1) how the region of competence is defined (clustering, K-NN, decision space, potential function); (2) the competence criterion (individual: accuracy, probabilistic, oracle, behaviour, ranking, meta-learning, complexity; group: data handling, ambiguity, diversity); (3) the selection approach (single classifier or ensemble). The paper stresses that the \emph{Oracle}, a model that always picks a correct classifier if one exists, is the usual upper bound for DS but is considered optimistic.
+    \item Experiment: 18 DS techniques on 30 classification datasets (UCI, STATLOG, KEEL, medical), 20 random splits each, 50\% training, 25\% selection set (DSEL) and 25\% test, a pool of 100 Perceptrons built with Bagging, compared with static selection, the single best classifier and majority voting. Best average ranks: META-DES.Oracle 3.87 and META-DES 4.17, then DES-RRC, KNORA-Union, DES-P and DES-KL; mean accuracy 83.92\% for META-DES.Oracle and 83.24\% for META-DES, against 81.69\% for KNORA-U, 80.36\% for KNORA-E and 79.87\% for OLA (Table~4). Techniques that select an ensemble beat those that select a single classifier, and the six top techniques are statistically equivalent by the authors' tests.
+    \item \textbf{Frozen pool.} The classifiers are trained once and not changed; only the selection stage (region definition and competence estimate on the selection set) is added at inference. So new models can be added by re-scoring the selection set, which is the same plug-in property as OCCAM.
+    \item For my thesis: this is the foundation for my K-NN-style competence screens (OLA, KNORA-E and similar on bank12, none of which passed the one-point lock), and the source for the oracle upper bound and for the DCS/DES vocabulary. My routers are DCS-type (one model per query or batch) and use the validation split as the selection set.
+    \item \textbf{Caveat:} tabular data, not images or deep networks; a homogeneous, small pool of weak Perceptrons; accuracy only, with no cost, latency, energy or batching; published before modern deep models and pretrained backbones; its comparison is the authors' own protocol on the 30 datasets of their earlier work. I read the abstract, introduction, taxonomy, experimental setup and results summary, not the full text.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.9\linewidth]{figures/lit/cruz_fig3.png}\\[2pt]
+    {\footnotesize Fig.~3 of Cruz et al.\ (Information Fusion 2018): static selection, dynamic classifier selection (DCS) and dynamic ensemble selection (DES).}\\[8pt]
+    \includegraphics[width=0.9\linewidth]{figures/lit/cruz_fig4.png}\\[2pt]
+    {\footnotesize Fig.~4 of Cruz et al.: taxonomy of dynamic selection systems.}\\[8pt]
+    \includegraphics[width=0.9\linewidth]{figures/lit/cruz_fig5.png}\\[2pt]
+    {\footnotesize Fig.~5 of Cruz et al.: average rank of the 18 dynamic selection methods over the 30 datasets (critical-difference diagram).}\\[8pt]
+    \includegraphics[width=0.7\linewidth]{figures/lit/cruz_table4.png}\\[2pt]
+    {\footnotesize Table~4 of Cruz et al.: average rank and mean accuracy of each technique over the 30 datasets.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item Cite as the standard survey and taxonomy of dynamic classifier and ensemble selection, for the vocabulary (region of competence, selection set, DCS and DES) and for the oracle as an upper bound.
+    \item Cite the Oracle discussion when I report oracle selection as a ceiling for bank12.
+    \item Do not cite its accuracy numbers for image routing: they are tabular data with a pool of Perceptrons.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Ko, Sabourin \& Britto. From dynamic classifier selection to dynamic ensemble selection (KNORA). Pattern Recognition 2008 (already listed in the VisionDES note).
+    \item Cruz et al. META-DES: a dynamic ensemble selection framework using meta-learning. Pattern Recognition 2015 (the best-ranked method in this survey; not in my papers folder).
+\end{itemize}
+
+% ============================================================
+% 2. CASCADES
+% ============================================================
+
+\newpage
+\section{Cascaded Inference and Model Cascades}
+
+\subsection{Paper Title}
+
+\noteblock{Notes}
+
+
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+% ============================================================
+% 3. DYNAMIC NETWORKS
+% ============================================================
+
+\newpage
+\section{Dynamic Neural Networks and Early Exits}
+
+\subsection{Dynamic Neural Networks: A Survey (Han, Huang, Song, Yang, Wang \& Wang, IEEE TPAMI 2022)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Survey (arXiv 2102.04906v4) of networks that adapt their structure or parameters to each input at inference, as opposed to static models. Three families: \textbf{sample-wise} (dynamic depth, such as early exiting and layer skipping; dynamic width, such as skipping neurons or branches and mixture-of-experts; dynamic routing; and dynamic parameters), \textbf{spatial-wise} (pixel-level or region-level adaptation inside an image) and \textbf{temporal-wise} (adaptive computation over sequences such as video and text).
+    \item It also covers decision schemes (confidence-based, policy networks, gating functions), training (straight-through estimation, reparameterisation, reinforcement learning), applications, and open problems. It lists the advantages as efficiency, representation power, adaptiveness, compatibility, generality and interpretability.
+    \item It names adaptive model ensembles and cascades of CNNs of different depth as a form of dynamic architecture. It is a taxonomy, so there are no experiments of its own and no numbers to cite.
+    \item For my thesis: my routers belong to the \textbf{sample-wise, input-dependent model choice} family, but choose between complete, separately trained networks (a bank) rather than switching parts inside one network. Within-network methods (early exit, layer skipping) are the family I place next to my routers, together with SkipNet and BlockDrop.
+    \item \textbf{Batch and hardware point, useful for my batch-level design.} The survey notes that per-sample dynamic inference conflicts with parallel hardware: it usually needs sequential processing of samples, and batched inference has been enabled only for early-exit networks. It says the problem is milder in mobile and edge settings. This supports choosing one model per batch and measuring batch size effects on a GPU.
+    \item It separates dynamic networks from model compression: compression shrinks the model (pruning, quantisation), while dynamic networks save computation per input and may even enlarge the model. The two can be combined, which links to my pruning work.
+    \item \textbf{Caveat:} a 2021 arXiv version, so it predates recent LLM and ViT routing work; it does not cover routing among independently trained pretrained models with a calibrated accuracy budget, and it does not measure energy.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.95\linewidth]{figures/lit/han_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of Han et al., Dynamic Neural Networks: A Survey (TPAMI 2022): taxonomy of dynamic networks.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item Cite for the definition and taxonomy of dynamic networks, and as the standard survey for the dynamic-networks chapter (cite the TPAMI 2022 version, 44(11):7436--7456).
+    \item The batching and hardware paragraph in the challenges section; use it to motivate batch-level routing.
+    \item Do not cite it for performance claims; it reports none of its own.
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item Within-network methods already in my notes: Kaya et al.\ (Shallow-Deep Networks) and Wu et al.\ (BlockDrop), below.
+    \item Han et al.\ (ECCV 2022) and Yu et al.\ (AAAI 2023) on training early-exit networks; see the reading list of the Liu et al.\ note in Sec.~1.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{Shallow-Deep Networks: Understanding and Mitigating Network Overthinking (Kaya, Hong \& Dumitra\c{s}, ICML 2019)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item Adds internal classifiers (ICs) to off-the-shelf CNNs (the Shallow-Deep Network, SDN) so a confident early prediction can exit before the final layer. Tested on CIFAR-10, CIFAR-100 and Tiny ImageNet.
+    \item ``Overthinking'': the network already predicts correctly before its last layer. The authors report that early exits cut average inference cost by more than 50\% on CIFAR-10 and CIFAR-100 and by more than 25\% on Tiny ImageNet, and that a later layer turns a correct prediction into a wrong one for up to about 50\% of a CNN's errors (``destructive overthinking'').
+    \item For my thesis: early exit is intrusive (the classifier is modified and its ICs trained), cost is average FLOPs, and the decision is per input with a confidence threshold. It is a cascade-like baseline family, never a routing result, and it has no batch-level decision, no measured A40 latency or energy and no 1\,pp budget.
+    \item Useful finding: a larger or deeper model is not always better per input, so complementarity between bank members is plausible. This supports the oracle-gap analysis over bank12, but it is evidence for the idea only, not for my numbers.
+    \item \textbf{Caveat:} savings are computed cost, not measured; the 50\% figure is at the authors' accuracy-preserving thresholds, and a GPU batch exits only when every input has exited, which weakens early exit for batched inference.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.6\linewidth]{figures/lit/sdn_fig1.png}\\[2pt]
+    {\footnotesize Fig.~1 of Kaya et al. (ICML 2019): a standard CNN modified into a Shallow-Deep Network with internal classifiers.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item The definition of overthinking (correct prediction available before the final layer; sometimes lost by the final layer) $\rightarrow$ Sec.~1, as motivation that the strongest model is not always the right choice.
+    \item Confidence-based early exit as the standard per-input alternative to selecting among separate classifiers, positioned with BranchyNet (Teerapittayanon et al., 2016) and MSDNet (Huang et al., 2018).
+    \item Also cited in Rajoo et al.\ (uncertainty-guided routing) as the example of a method bound to its backbone.
+\end{itemize}
+
+% ------------------------------------------------------------
+
+\newpage
+
+\subsection{BlockDrop: Dynamic Inference Paths in Residual Networks (Wu et al., CVPR 2018)}
+
+\noteblock{Notes}
+
+\begin{itemize}
+    \item A small policy network (a ResNet-10-sized net on a downsampled image) looks at the input once and decides which residual blocks of a pretrained ResNet to keep or drop for that image. It is trained with curriculum reinforcement learning (reward balances block usage and accuracy), then the ResNet and policy are jointly fine-tuned.
+    \item Reported: 93.6\% on CIFAR-10 and 73.7\% on CIFAR-100 using 33\% and 55\% of the blocks of a pretrained ResNet-110; on ImageNet a 20\% average speedup on ResNet-101 (up to 36\% for some images) at the same 76.4\% top-1.
+    \item For my thesis: it is \textbf{not routing among separate classifiers}. It chooses paths inside one network, so it does not use a bank of independent frozen models, and the ResNet is jointly fine-tuned with the policy. It is per image and reports computed cost, not measured latency or energy, with no batch-level decision and no accuracy budget. Treat it as related work and positioning (intrusive, within-network), not a baseline I run.
+    \item Useful contrast: the decision comes from a cheap pre-inference look at the image, like my pixel routers, so it shows that a small pre-inference policy can be cheap relative to the network it controls; it does not show that my router's savings transfer.
+    \item \textbf{Caveat:} savings are for an unbatched, instance-specific path; whether skipped blocks give wall-clock gains on a GPU batch is not shown in the paper.
+\end{itemize}
+
+\noteblock{Figures from the paper}
+
+    \begin{center}
+    \includegraphics[width=0.9\linewidth]{figures/lit/blockdrop_fig2.png}\\[2pt]
+    {\footnotesize Fig.~2 of Wu et al., BlockDrop (CVPR 2018): the policy network and the dropped residual blocks.}\\[8pt]
+    \end{center}
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item The instance-specific, pre-inference policy idea, to place my router next to within-network methods (SkipNet, Wang et al., 2018; BlockDrop) that need joint training and modify the network.
+    \item The reported speedups only as that paper's own computed numbers, never as evidence for my routing gains.
+\end{itemize}
+
+% ============================================================
+% 4. EDGE AI
+% ============================================================
+
+\newpage
+\section{Edge AI and Resource-Constrained Inference}
+
+\subsection{Paper Title}
+
+\noteblock{Notes}
+
+
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+% ============================================================
+% 5. MODEL COMPRESSION
+% ============================================================
+
+\newpage
+\section{Model Compression and Efficient Architectures}
+
+\subsection{Paper Title}
+
+\noteblock{Notes}
+
+
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+% ============================================================
+% 6. ENERGY AND SUSTAINABILITY
+% ============================================================
+
+\newpage
+\section{Energy Efficiency and Sustainability}
+
+\subsection{Paper Title}
+
+\noteblock{Notes}
+
+
+
+\noteblock{What to Use and Cite}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+\noteblock{Related Papers to Read}
+
+\begin{itemize}
+    \item
+    \item
+\end{itemize}
+
+% ============================================================
+% REUSABLE PAPER TEMPLATE
+% Copy this block under the corresponding research category.
+% ============================================================
+
+% \newpage
+%
+% \subsection{Paper Title}
+%
+% \noteblock{Notes}
+%
+%
+%
+% \noteblock{What to Use and Cite}
+%
+% \begin{itemize}
+%     \item
+%     \item
+% \end{itemize}
+%
+% \noteblock{Related Papers to Read}
+%
+% \begin{itemize}
+%     \item
+%     \item
+% \end{itemize}
+
+% ============================================================
+
+\end{document}
